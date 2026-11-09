@@ -1,0 +1,8 @@
+#!name=谷歌中国重定向
+#!desc=将 g.cn、google.cn 及其 www 域名重定向到 www.google.com，保留路径和参数，避免误匹配其他域名。
+
+[URL Rewrite]
+^https?://(?:www\.)?(?:g|google)\.cn(?=[:/?#]|$) https://www.google.com 307
+
+[MITM]
+hostname = %APPEND% g.cn,www.g.cn,google.cn,www.google.cn
