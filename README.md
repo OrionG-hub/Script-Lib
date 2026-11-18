@@ -21,6 +21,13 @@
 ├── Homebrew/
 │   ├── README.md
 │   └── brew-upgrade-manager.sh
+├── module/surge/testflight/
+│   ├── TestFlight-NoBoxJS.sgmodule
+│   ├── TestFlight.request.js
+│   └── TestFlight.response.js
+├── shortcuts/testflight/
+│   ├── TestFlight-Accounts.shortcut
+│   └── README.md
 └── Telebox/
     ├── README.md
     ├── installTeleBox.sh
@@ -39,6 +46,8 @@
 | `Cloudflare/tg-bot/worker.js` | Telegram 双向客服 Bot 的 Cloudflare Worker 代码，使用 D1 存储配置、用户和消息状态 | Cloudflare Workers |
 | `Cloudflare/lskypro-bot/lskypro-telegram-worker.js` | Telegram 图片上传 Bot 的 Cloudflare Worker 代码，把图片上传到 Lsky Pro 并返回 Markdown 链接 | Cloudflare Workers |
 | `Cloudflare/gitea-raw-bot/src/index.js` | Gitea Raw 代理与 Telegram 链接转换，通过 Shlink 返回短链 | Cloudflare Workers |
+| `module/surge/testflight/` | TestFlight 无 BoxJS 地区及通用应用测试模块，含配套本地脚本 | Surge |
+| `shortcuts/testflight/` | 选择并复制账号后打开 TestFlight，辅助手动登录 | iOS 快捷指令 |
 
 各目录的详细说明：
 
@@ -47,6 +56,8 @@
 - `Cloudflare/gitea-raw-bot/README.md`
 - `Cloudflare/tg-bot/README.md`
 - `Cloudflare/lskypro-bot/README.md`
+- `module/surge/testflight/README.md`
+- `shortcuts/testflight/README.md`
 
 ## 快速使用
 
