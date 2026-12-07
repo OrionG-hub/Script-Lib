@@ -744,37 +744,45 @@ async function handleAdmissionCommand(id, command, args, env) {
 
     if (!target || !/^[1-9]\d{0,15}$/.test(target)) return reply(usage);
 
-    let result;
-    if (command === 'whitelist' && action === 'add') {
-        result = await db.prepare(`
-            INSERT INTO users (user_id, admission_state) VALUES (?, 'allowlisted')
-            ON CONFLICT(user_id) DO UPDATE SET admission_state='allowlisted',
-                admission_profile=NULL, admission_requested_at=NULL
-        `).bind(target).run();
-    } else if (command === 'whitelist' && action === 'remove') {
-        result = await db.prepare(`
-            UPDATE users SET admission_state='none'
-            WHERE user_id=? AND admission_state='allowlisted'
-        `).bind(target).run();
-    } else if (command === 'review' && ['approve', 'reject', 'revoke'].includes(action)) {
-        result = await db.prepare(`
-            UPDATE users SET admission_state=?, admission_profile=NULL, admission_requested_at=NULL
-            WHERE user_id=? AND admission_state=? AND user_state='verified'
-                AND (?=0 OR (COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0))
-        `).bind(action === 'approve' ? 'approved' : 'rejected', target,
-            action === 'revoke' ? 'approved' : 'pending', Number(action === 'approve')).run();
-    } else {
-        return reply(usage);
-    }
-
-    if (!result.meta.changes) return reply("没有符合当前操作的用户。");
-    if (command === 'review' && action !== 'revoke') {
-        await api(env.BOT_TOKEN, "sendMessage", {
-            chat_id: target,
-            text: action === 'approve' ? "✅ 审批已通过，请重新发送要转达的消息。" : "❌ 您的联系申请未通过。"
-        }).catch(error => console.warn("Approval notification failed:", error.message));
-    }
+    const actions = command === 'review' ? ['approve', 'reject', 'revoke'] : ['add', 'remove'];
+    if (!actions.includes(action)) return reply(usage);
+    const changed = await changeAdmission(action, target, env);
+    if (!changed) return reply("没有符合当前操作的用户。");
+    await notifyAdmissionDecision(action, target, env);
     return reply(`✅ 已更新用户 ${target} 的准入状态。`);
+}
+
+async function changeAdmission(action, target, env, revision = null) {
+    const db = env.TG_BOT_DB;
+    if (action === 'add') {
+        const result = await db.prepare(`
+            INSERT INTO users (user_id, admission_state, admission_requested_at) VALUES (?, 'allowlisted', ?)
+            ON CONFLICT(user_id) DO UPDATE SET admission_state='allowlisted',
+                admission_profile=NULL, admission_requested_at=excluded.admission_requested_at
+            WHERE users.admission_state<>'allowlisted'
+        `).bind(target, Date.now()).run();
+        return result.meta.changes > 0;
+    }
+    const previous = action === 'remove' ? 'allowlisted' : action === 'revoke' ? 'approved' : 'pending';
+    const next = action === 'remove' ? 'none' : action === 'approve' ? 'approved' : 'rejected';
+    const result = await db.prepare(`
+        UPDATE users SET admission_state=?,
+            admission_profile=CASE WHEN ?='approved' THEN admission_profile END,
+            admission_requested_at=CASE WHEN ?='approved' THEN admission_requested_at END
+        WHERE user_id=? AND admission_state=?
+            AND (? IS NULL OR COALESCE(admission_requested_at, 0)=?)
+            AND (?='allowlisted' OR user_state='verified')
+            AND (?<>'approved' OR (COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0))
+    `).bind(next, next, next, target, previous, revision, revision, previous, next).run();
+    return result.meta.changes > 0;
+}
+
+async function notifyAdmissionDecision(action, target, env) {
+    if (action !== 'approve' && action !== 'reject') return;
+    await api(env.BOT_TOKEN, "sendMessage", {
+        chat_id: target,
+        text: action === 'approve' ? "✅ 审批已通过，请重新发送要转达的消息。" : "❌ 您的联系申请未通过。"
+    }).catch(error => console.warn("Approval notification failed:", error.message));
 }
 
 async function requestAdmission(id, profile, env) {
@@ -815,6 +823,7 @@ async function handlePrivate(msg, env, ctx) {
         return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: response });
     }
     if (isAdm && text === "/start") {
+        await clearAdmissionDraft(id, env);
         ctx?.waitUntil?.(registerCommands(env));
         return handleAdminConfig(id, null, 'menu', null, null, env);
     }
@@ -825,7 +834,9 @@ async function handlePrivate(msg, env, ctx) {
     const u = await getUser(id, env);
     if (u.is_blocked || u.is_muted) return;
     if (isAdm) {
-        const state = safeParse(await getCfg(`admin_state:${id}`, env));
+        const savedState = await getCfg(`admin_state:${id}`, env);
+        const state = safeParse(savedState);
+        if (state?.action === 'admission_add') return handleAdmissionInput(id, msg, state, savedState, env);
         if (state?.action === 'input') return handleAdminInput(id, msg, state, env);
     }
 
@@ -1794,6 +1805,8 @@ async function handleCallback(cb, env) {
     const { data, message: msg, from } = cb;
     const [act, p1, p2, p3] = data.split(':');
 
+    if (act === 'admit') return handleAdmissionCallback(cb, env);
+
     if (act === 'note' && p1 === 'set') {
         if (!msg || msg.chat.id.toString() !== env.ADMIN_GROUP_ID || !(await isAuthAdmin(from.id, env))) {
             return api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id, text: "无操作权限", show_alert: true });
@@ -1812,6 +1825,7 @@ async function handleCallback(cb, env) {
     if (act === 'config') {
         if (!(await isPrimaryAdmin(from.id, env))) return api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id, text: "无操作权限", show_alert: true });
 
+        await clearAdmissionDraft(from.id, env);
         if (p1 === 'rotate_mode') {
             const currentMode = await getCfg('captcha_mode', env);
             const isEnabled = await getBool('enable_verify', env);
@@ -1855,13 +1869,175 @@ async function handleCallback(cb, env) {
     }
 }
 
+const ADMISSION_PAGE_SIZE = 8;
+const ADMISSION_VIEWS = {
+    allowlisted: { title: "白名单", actions: [["移出白名单", "remove"]] },
+    pending: { title: "待审批", actions: [["批准", "approve"], ["拒绝", "reject"]] },
+    approved: { title: "已批准", actions: [["撤销批准", "revoke"]] }
+};
+
+function admissionButton(text, ...parts) {
+    return { text, callback_data: `admit:${parts.join(':')}` };
+}
+
+async function clearAdmissionDraft(id, env, messageId = null) {
+    await env.TG_BOT_DB.prepare(`
+        DELETE FROM config WHERE key=? AND json_valid(value)
+            AND json_extract(value, '$.action')='admission_add'
+            AND (? IS NULL OR json_extract(value, '$.messageId')=?)
+    `).bind(`admin_state:${id}`, messageId, messageId).run();
+}
+
+async function renderAdmission(id, messageId, text, keyboard, env) {
+    const body = { chat_id: id, text, link_preview_options: { is_disabled: true },
+        reply_markup: { inline_keyboard: keyboard } };
+    try {
+        return await api(env.BOT_TOKEN, "editMessageText", { ...body, message_id: messageId });
+    } catch (error) {
+        if (isMessageNotModified(error)) return;
+        if (!isMessageMissing(error)) throw error;
+        return api(env.BOT_TOKEN, "sendMessage", body);
+    }
+}
+
+function admissionLabel(row) {
+    const info = safeParse(row.user_info_json);
+    const name = row.admission_profile || [info?.name, info?.username && `@${info.username}`].filter(Boolean).join(" ");
+    return [row.user_id, Array.from(String(name)).slice(0, 32).join("")].filter(Boolean).join(" · ");
+}
+
+async function showAdmissionList(id, messageId, view, page, env) {
+    const db = env.TG_BOT_DB;
+    const readPage = n => db.prepare(`
+        SELECT user_id, admission_profile, user_info_json FROM users WHERE admission_state=?
+        ORDER BY admission_requested_at, user_id LIMIT ? OFFSET ?
+    `).bind(view, ADMISSION_PAGE_SIZE + 1, (n - 1) * ADMISSION_PAGE_SIZE).all();
+    let { results } = await readPage(page);
+    if (!results.length && page > 1) {
+        const { total } = await db.prepare("SELECT COUNT(*) AS total FROM users WHERE admission_state=?").bind(view).first();
+        page = Math.max(1, Math.ceil(total / ADMISSION_PAGE_SIZE));
+        ({ results } = await readPage(page));
+    }
+
+    const keyboard = [];
+    if (view !== 'allowlisted') keyboard.push([
+        admissionButton(view === 'pending' ? "✓ 待审批" : "待审批", "list", "pending", 1),
+        admissionButton(view === 'approved' ? "✓ 已批准" : "已批准", "list", "approved", 1)
+    ]);
+    for (const row of results.slice(0, ADMISSION_PAGE_SIZE)) {
+        keyboard.push([admissionButton(admissionLabel(row), "detail", view, page, row.user_id)]);
+    }
+    const nav = [];
+    if (page > 1) nav.push(admissionButton("⬅️ 上一页", "list", view, page - 1));
+    if (results.length > ADMISSION_PAGE_SIZE) nav.push(admissionButton("下一页 ➡️", "list", view, page + 1));
+    if (nav.length) keyboard.push(nav);
+    if (view === 'allowlisted') keyboard.push([admissionButton("添加用户", "add", view, page)]);
+    keyboard.push([{ text: "🔙 返回主菜单", callback_data: "config:menu" }]);
+    const text = `${ADMISSION_VIEWS[view].title} · 第 ${page} 页${results.length ? "" : "\n暂无用户"}`;
+    return renderAdmission(id, messageId, text, keyboard, env);
+}
+
+async function handleAdmissionCallback(cb, env) {
+    const id = String(cb.from.id);
+    const msg = cb.message;
+    const answer = (text, show_alert = false) =>
+        api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id, text, show_alert });
+    if (!msg || msg.chat.type !== 'private' || String(msg.chat.id) !== id || !(await isPrimaryAdmin(id, env))) {
+        return answer("请由主管理员在 Bot 私聊中操作。", true);
+    }
+    const [, operation, view, pageText, target, revision] = cb.data.split(':');
+    const page = Number(pageText);
+    if (!Object.hasOwn(ADMISSION_VIEWS, view) || !Number.isSafeInteger(page) || page < 1 || page > 1000000) {
+        return answer("页面已失效，请重新打开面板。", true);
+    }
+    const messageId = msg.message_id;
+    if (operation === 'list') {
+        await answer();
+        await clearAdmissionDraft(id, env, messageId);
+        return showAdmissionList(id, messageId, view, page, env);
+    }
+    if (operation === 'cancel' && view === 'allowlisted' && target) {
+        await env.TG_BOT_DB.prepare(`
+            DELETE FROM config WHERE key=? AND json_valid(value)
+                AND json_extract(value, '$.action')='admission_add' AND json_extract(value, '$.token')=?
+        `).bind(`admin_state:${id}`, target).run();
+        await answer();
+        return showAdmissionList(id, messageId, view, page, env);
+    }
+    if (operation === 'add' && view === 'allowlisted') {
+        const key = `admin_state:${id}`;
+        const token = encodeURIComponent(cb.id);
+        const state = { action: 'admission_add', messageId, page, token };
+        const draft = JSON.stringify(state);
+        await env.TG_BOT_DB.prepare("INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)")
+            .bind(key, draft).run();
+        try {
+            await answer();
+            const prompt = await renderAdmission(id, messageId, "请输入要加入白名单的 Telegram 数字用户 ID。", [
+                [admissionButton("取消", "cancel", view, page, token)]
+            ], env);
+            if (prompt?.message_id && prompt.message_id !== messageId) {
+                await env.TG_BOT_DB.prepare("UPDATE config SET value=? WHERE key=? AND value=?")
+                    .bind(JSON.stringify({ ...state, messageId: prompt.message_id }), key, draft).run();
+            }
+            return;
+        } catch (error) {
+            await env.TG_BOT_DB.prepare("DELETE FROM config WHERE key=? AND value=?").bind(key, draft).run();
+            throw error;
+        }
+    }
+    if (!target || !/^[1-9]\d{0,15}$/.test(target)) return answer("用户 ID 无效。", true);
+    if (operation === 'detail') {
+        const row = await env.TG_BOT_DB.prepare(`
+            SELECT user_id, admission_profile, user_info_json, admission_requested_at
+            FROM users WHERE user_id=? AND admission_state=?
+        `).bind(target, view).first();
+        await answer(row ? undefined : "用户状态已更新。");
+        if (!row) return showAdmissionList(id, messageId, view, page, env);
+        const actions = ADMISSION_VIEWS[view].actions.map(([label, action]) =>
+            admissionButton(label, action, view, page, target, row.admission_requested_at ?? 0));
+        return renderAdmission(id, messageId, `${ADMISSION_VIEWS[view].title}\n${admissionLabel(row)}`, [
+            actions, [admissionButton("🔙 返回列表", "list", view, page)]
+        ], env);
+    }
+    const revisionNumber = Number(revision);
+    if (!ADMISSION_VIEWS[view].actions.some(([, action]) => action === operation) ||
+        !revision || !Number.isSafeInteger(revisionNumber) || revisionNumber < 0) {
+        return answer("操作已失效，请重新打开用户详情。", true);
+    }
+    const changed = await changeAdmission(operation, target, env, revisionNumber);
+    await Promise.all([
+        answer(changed ? "操作成功。" : "用户状态已变化，或当前无法操作。")
+            .catch(error => console.warn("Admission callback acknowledgement failed:", error.message)),
+        showAdmissionList(id, messageId, view, page, env),
+        changed && notifyAdmissionDecision(operation, target, env)
+    ]);
+}
+
+async function handleAdmissionInput(id, msg, state, savedState, env) {
+    const input = (msg.text || "").trim();
+    if (input !== '/cancel' && !/^[1-9]\d{0,15}$/.test(input)) {
+        return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "请输入数字用户 ID，或发送 /cancel 取消。" });
+    }
+    const claim = await env.TG_BOT_DB.prepare("DELETE FROM config WHERE key=? AND value=?")
+        .bind(`admin_state:${id}`, savedState).run();
+    if (!claim.meta.changes) return;
+    if (input !== '/cancel') {
+        const changed = await changeAdmission('add', input, env);
+        await api(env.BOT_TOKEN, "sendMessage", {
+            chat_id: id, text: changed ? `✅ 已将 ${input} 加入白名单。` : `用户 ${input} 已在白名单中。`
+        });
+    }
+    return showAdmissionList(id, state.messageId, 'allowlisted', state.page, env);
+}
+
 // --- 9. 管理控制后台面板渲染 ---
 async function handleAdminConfig(cid, mid, type, key, val, env) {
     const render = (txt, kb) => api(env.BOT_TOKEN, mid?"editMessageText":"sendMessage", { chat_id: cid, message_id: mid, text: txt, parse_mode: "HTML", reply_markup: kb });
     const back = { text: "🔙 返回", callback_data: "config:menu" };
     try {
         if (!type || type === 'menu') {
-            if (!key) return render("⚙️ <b>控制面板</b>", { inline_keyboard: [[{text:"📝 基础",callback_data:"config:menu:base"},{text:"🤖 自动回复",callback_data:"config:menu:ar"}], [{text:"🚫 屏蔽词",callback_data:"config:menu:kw"},{text:"🛠 过滤",callback_data:"config:menu:fl"}], [{text:"👮 协管",callback_data:"config:menu:auth"},{text:"💾 备份/通知",callback_data:"config:menu:bak"}], [{text:"🌙 营业状态",callback_data:"config:menu:busy"}]] });
+            if (!key) return render("⚙️ <b>控制面板</b>", { inline_keyboard: [[{text:"📝 基础",callback_data:"config:menu:base"},{text:"🤖 自动回复",callback_data:"config:menu:ar"}], [{text:"🚫 屏蔽词",callback_data:"config:menu:kw"},{text:"🛠 过滤",callback_data:"config:menu:fl"}], [{text:"👮 协管",callback_data:"config:menu:auth"},{text:"💾 备份/通知",callback_data:"config:menu:bak"}], [{text:"白名单",callback_data:"admit:list:allowlisted:1"},{text:"审批管理",callback_data:"admit:list:pending:1"}], [{text:"🌙 营业状态",callback_data:"config:menu:busy"}]] });
             if (key === 'base') {
                 const mode = await getCfg('captcha_mode', env); const captchaOn = await getBool('enable_verify', env); const qaOn = await getBool('enable_qa_verify', env);
                 let statusText = "❌ 已关闭"; if (captchaOn) statusText = mode === 'recaptcha' ? "Google" : "Cloudflare";

@@ -676,3 +676,109 @@ test('integration: an old /start cannot invalidate completed verification', asyn
     assert.equal(user.admission_state, 'pending');
     assert.equal(user.user_state, 'verified');
 });
+
+function admissionPanel(f) {
+    let updateId = 500;
+    const messageId = 50;
+    const render = () => f.calls.findLast(call => call.body.reply_markup?.inline_keyboard &&
+        String(call.body.chat_id) === '99');
+    const panel = {
+        async send(text) {
+            await f.bot.handleUpdate(adminUpdate(++updateId, text), f.env, {});
+        },
+        async tap(label, { sender = 99, chat = 99, type = 'private', data, message = messageId } = {}) {
+            const button = render()?.body.reply_markup.inline_keyboard.flat().find(item => typeof label === 'string'
+                ? item.text === label : label?.test(item.text));
+            assert(data || button, `missing panel button: ${label}`);
+            await f.instance().handleUpdate({ update_id: ++updateId, callback_query: {
+                id: String(updateId), from: { id: sender }, data: data || button.callback_data,
+                message: { message_id: message, chat: { id: chat, type } }
+            } }, f.env, {});
+        },
+        render
+    };
+    return panel;
+}
+
+test('integration: whitelist panel adds, paginates and removes by user ID', async t => {
+    const f = await fixture(t, { legacy: true });
+    const insert = f.db.prepare("INSERT INTO users (user_id, admission_state) VALUES (?, 'allowlisted')");
+    for (let id = 101; id <= 109; id++) insert.run(String(id));
+    const panel = admissionPanel(f);
+    await panel.send('/start');
+    await panel.tap('白名单');
+    await panel.tap('下一页 ➡️');
+    await panel.tap(/109/);
+    await panel.tap('移出白名单');
+    assert.equal((await f.bot.getUser('109', f.env)).admission_state, 'none');
+    assert.match(panel.render().body.text, /第 1 页/);
+    await panel.tap('添加用户');
+    await panel.send('bad id');
+    await panel.send('555');
+    assert.equal((await f.bot.getUser('555', f.env)).admission_state, 'allowlisted');
+    await panel.tap('添加用户');
+    await panel.tap('取消');
+    await panel.send('556');
+    assert.equal((await f.bot.getUser('556', f.env)).admission_state, 'none');
+});
+
+test('integration: approval panel paginates, checks private admin rights and manages decisions', async t => {
+    const f = await fixture(t, { legacy: true });
+    const insert = f.db.prepare("INSERT INTO users (user_id, user_state, admission_state, admission_profile, admission_requested_at) VALUES (?, 'verified', 'pending', ?, ?)");
+    for (let id = 101; id <= 110; id++) insert.run(String(id), `Applicant ${id}`, id);
+    const panel = admissionPanel(f);
+    await panel.send('/start');
+    await panel.tap('审批管理');
+    await panel.tap('下一页 ➡️');
+    await panel.tap(/109/);
+    const approve = panel.render().body.reply_markup.inline_keyboard.flat().find(button => button.text === '批准');
+    assert(approve);
+    await panel.tap(null, { sender: 98, chat: 98, data: approve.callback_data });
+    await panel.tap(null, { chat: -100, type: 'supergroup', data: approve.callback_data });
+    assert.equal((await f.bot.getUser('109', f.env)).admission_state, 'pending');
+    f.db.prepare("UPDATE users SET admission_requested_at=900 WHERE user_id='109'").run();
+    await panel.tap(null, { data: approve.callback_data });
+    assert.equal((await f.bot.getUser('109', f.env)).admission_state, 'pending');
+    await panel.tap(/109/);
+    await panel.tap('批准');
+    assert.equal((await f.bot.getUser('109', f.env)).admission_state, 'approved');
+    await panel.tap(/110/);
+    await panel.tap('拒绝');
+    assert.equal((await f.bot.getUser('110', f.env)).admission_state, 'rejected');
+    await panel.tap('已批准');
+    await panel.tap(/109/);
+    await panel.tap('撤销批准');
+    assert.equal((await f.bot.getUser('109', f.env)).admission_state, 'rejected');
+});
+
+test('integration: a replacement whitelist prompt can cancel its draft', async t => {
+    const f = await fixture(t, { legacy: true, respond: call => {
+        if (!call.body.text?.startsWith('请输入要加入')) return;
+        if (call.method === 'editMessageText') return failure('Bad Request: message to edit not found');
+        if (call.method === 'sendMessage') return ok({ message_id: 70 });
+    } });
+    const panel = admissionPanel(f);
+    await panel.send('/start');
+    await panel.tap('白名单');
+    await panel.tap('添加用户');
+    await panel.tap('取消', { message: 70 });
+    await panel.send('555');
+    assert.equal((await f.bot.getUser('555', f.env)).admission_state, 'none');
+});
+
+test('integration: an expired callback acknowledgement does not suppress approval notification', async t => {
+    let expired = false;
+    const f = await fixture(t, { legacy: true, respond: call => {
+        if (expired && call.method === 'answerCallbackQuery') return failure('QUERY_ID_INVALID');
+    } });
+    await f.bot.handleUpdate(privateUpdate(1, { text: 'Please approve' }), f.env, {});
+    const panel = admissionPanel(f);
+    await panel.send('/start');
+    await panel.tap('审批管理');
+    await panel.tap(/42/);
+    expired = true;
+    await panel.tap('批准');
+    assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'approved');
+    assert(f.calls.some(c => String(c.body.chat_id) === '42' && /审批已通过/.test(c.body.text)));
+    assert.match(panel.render().body.text, /暂无用户/);
+});
