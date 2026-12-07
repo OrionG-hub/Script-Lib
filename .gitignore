@@ -146,3 +146,6 @@ docker-compose.override.yml
 
 # Local-only private Cloudflare Worker source
 /.private-gitea-raw-worker.js
+
+# tg-bot 本地测试
+/Cloudflare/tg-bot/tests/

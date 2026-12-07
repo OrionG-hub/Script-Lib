@@ -201,6 +201,10 @@ async function getUser(id, env) {
     }
     if (!u) u = { user_id: id, user_state: 'new', is_blocked: 0, is_muted: 0, block_count: 0, first_message_sent: 0, topic_id: null, topic_creating: 0, topic_lock_at: null, card_creating: 0, card_lock_at: null, user_info_json: "{}" };
 
+    return hydrateUser(u);
+}
+
+function hydrateUser(u) {
     // 布尔状态类型转换及附属 JSON 解析
     u.is_blocked = !!u.is_blocked;
     u.is_muted = !!u.is_muted;
@@ -284,6 +288,7 @@ async function migrateDb(env) {
     await ensureColumn(env, "users", "admission_requested_at", "INTEGER");
     await ensureColumn(env, "users", "review_card_id", "INTEGER");
     await ensureColumn(env, "users", "review_card_count", "INTEGER");
+    await ensureColumn(env, "users", "review_queue_count", "INTEGER NOT NULL DEFAULT 0");
     await ensureColumn(env, "users", "review_card_version", "INTEGER NOT NULL DEFAULT 0");
     await ensureColumn(env, "users", "review_card_lease", "INTEGER");
     await ensureColumn(env, "users", "review_drain_lease", "INTEGER");
@@ -293,6 +298,7 @@ async function migrateDb(env) {
         WHEN OLD.admission_state='pending' AND NEW.admission_state='rejected'
         BEGIN DELETE FROM admission_queue WHERE user_id=NEW.user_id; END
     `).run();
+    await migrateReviewQueueCounts(env);
     await ensureColumn(env, "messages", "topic_message_id", "TEXT");
     await ensureColumn(env, "processed_updates", "processed_at", "INTEGER DEFAULT 0");
     await ensureColumn(env, "rate_limits", "limited", "INTEGER NOT NULL DEFAULT 0");
@@ -302,6 +308,29 @@ async function migrateDb(env) {
     await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_processed_updates_time ON processed_updates(processed_at)`);
     await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_rate_limits_expires ON rate_limits(expires_at)`);
     await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_users_admission ON users(admission_state, admission_requested_at, user_id)`);
+}
+
+async function migrateReviewQueueCounts(env) {
+    const db = env.TG_BOT_DB;
+    const migration = 'migration:review_queue_count_v1';
+    if (await db.prepare("SELECT 1 FROM config WHERE key=?").bind(migration).first()) return;
+    await db.batch([
+        db.prepare(`
+            CREATE TRIGGER IF NOT EXISTS admission_queue_count_insert AFTER INSERT ON admission_queue
+            BEGIN UPDATE users SET review_queue_count=review_queue_count+1 WHERE user_id=NEW.user_id; END
+        `),
+        db.prepare(`
+            CREATE TRIGGER IF NOT EXISTS admission_queue_count_delete AFTER DELETE ON admission_queue
+            BEGIN UPDATE users SET review_queue_count=MAX(0, review_queue_count-1) WHERE user_id=OLD.user_id; END
+        `),
+        db.prepare(`
+            UPDATE users SET review_queue_count=(
+                SELECT COUNT(*) FROM admission_queue WHERE admission_queue.user_id=users.user_id
+            ) WHERE NOT EXISTS (SELECT 1 FROM config WHERE key=?)
+                AND EXISTS (SELECT 1 FROM admission_queue WHERE admission_queue.user_id=users.user_id)
+        `).bind(migration),
+        db.prepare("INSERT OR IGNORE INTO config (key, value) VALUES (?, '1')").bind(migration)
+    ]);
 }
 
 async function ensureColumn(env, tableName, columnName, definition) {
@@ -944,7 +973,7 @@ async function refreshReviewCard(id, env) {
     const row = await db.prepare(`
         UPDATE users SET review_card_lease=? WHERE user_id=? AND admission_state='pending'
             AND COALESCE(review_card_lease, 0)<=?
-        RETURNING admission_profile, admission_requested_at, review_card_id, review_card_count, review_card_version
+        RETURNING admission_profile, admission_requested_at, review_card_id, review_card_count, review_card_version, review_queue_count
     `).bind(lease, id, now).first();
     if (!row) return;
 
@@ -952,12 +981,11 @@ async function refreshReviewCard(id, env) {
     try {
         topic = await getReviewTopic(env, true);
         if (!topic) return;
-        const countQueue = () => db.prepare("SELECT COUNT(*) AS total FROM admission_queue WHERE user_id=?").bind(id).first();
         let cardId = row.review_card_id;
         let shownCount = row.review_card_count;
         let version = row.review_card_version;
+        let total = row.review_queue_count;
         for (let pass = 0; pass < 2; pass++) {
-            const { total } = await countQueue();
             if (cardId && shownCount === total && version === REVIEW_CARD_VERSION) return;
             const requested = new Date(row.admission_requested_at).toLocaleString('zh-CN', {
                 timeZone: 'Asia/Shanghai', hour12: false
@@ -987,10 +1015,12 @@ async function refreshReviewCard(id, env) {
             const saved = await db.prepare(`
                 UPDATE users SET review_card_id=?, review_card_count=?, review_card_version=?
                 WHERE user_id=? AND admission_state='pending' AND review_card_lease=? AND admission_requested_at=?
-            `).bind(cardId, total, REVIEW_CARD_VERSION, id, lease, row.admission_requested_at).run();
-            if (!saved.meta.changes) return;
+                RETURNING review_queue_count
+            `).bind(cardId, total, REVIEW_CARD_VERSION, id, lease, row.admission_requested_at).first();
+            if (!saved) return;
             shownCount = total;
             version = REVIEW_CARD_VERSION;
+            total = saved.review_queue_count;
         }
     } catch (error) {
         if (topic && isTopicMissing(error)) {
@@ -1090,34 +1120,37 @@ async function drainAdmissionQueue(id, env) {
     `).bind(lease, now, id, now, id).run();
     if (!claimed.meta.changes) return;
     try {
-        const { results } = await db.prepare(`
-            SELECT message_id FROM admission_queue WHERE user_id=? AND failed_at IS NULL ORDER BY message_id LIMIT ?
-        `).bind(id, REVIEW_BATCH_SIZE).all();
-        for (const row of results) {
-            const user = await getUser(id, env);
-            if (!hasAdmission(user) || user.is_blocked || user.is_muted || user.review_drain_lease !== lease) break;
-            const mapped = await db.prepare("SELECT topic_message_id FROM messages WHERE user_id=? AND message_id=?")
-                .bind(id, String(row.message_id)).first();
-            if (!mapped?.topic_message_id) {
-                const current = await db.prepare("SELECT payload FROM admission_queue WHERE user_id=? AND message_id=?")
-                    .bind(id, row.message_id).first();
-                if (!current) continue;
-                const msg = JSON.parse(current.payload);
+        const nextMessage = db.prepare(`
+            SELECT users.*, queue.message_id AS queued_message_id, queue.payload, messages.topic_message_id
+            FROM admission_queue AS queue JOIN users USING (user_id)
+            LEFT JOIN messages ON messages.user_id=queue.user_id AND messages.message_id=CAST(queue.message_id AS TEXT)
+            WHERE queue.user_id=? AND queue.failed_at IS NULL AND users.review_drain_lease=?
+                AND (users.admission_state='allowlisted' OR (users.admission_state='approved' AND users.user_state='verified'))
+                AND COALESCE(users.is_blocked, 0)=0 AND COALESCE(users.is_muted, 0)=0
+            ORDER BY queue.message_id LIMIT 1
+        `);
+        for (let i = 0; i < REVIEW_BATCH_SIZE; i++) {
+            const row = await nextMessage.bind(id, lease).first();
+            if (!row) break;
+            const { queued_message_id: messageId, payload, topic_message_id: mappedId, ...storedUser } = row;
+            const user = hydrateUser(storedUser);
+            if (!mappedId) {
+                const msg = JSON.parse(payload);
                 try {
                     if (await passesMessageFilters(msg, user, env)) await relayToTopic(msg, user, env, true);
                 } catch (error) {
                     if (!/message (to copy not found|can.t be copied)|wrong (file identifier|remote file)|file reference expired/i.test(error.message)) throw error;
                     await db.prepare("UPDATE admission_queue SET failed_at=? WHERE user_id=? AND message_id=?")
-                        .bind(Date.now(), id, row.message_id).run();
+                        .bind(Date.now(), id, messageId).run();
                     if (user.topic_id) await api(env.BOT_TOKEN, "sendMessage", {
                         chat_id: env.ADMIN_GROUP_ID, message_thread_id: user.topic_id,
-                        text: `⚠️ Telegram 无法补发消息 ${row.message_id}，原始记录已保留。`
+                        text: `⚠️ Telegram 无法补发消息 ${messageId}，原始记录已保留。`
                     }).catch(() => {});
                     continue;
                 }
             }
             await db.prepare("DELETE FROM admission_queue WHERE user_id=? AND message_id=?")
-                .bind(id, row.message_id).run();
+                .bind(id, messageId).run();
         }
     } catch (error) {
         console.warn("Queued contact message pending retry:", error.message);
@@ -1135,9 +1168,7 @@ async function processAdmissionJobs(env) {
     const [cards, deliveries] = await Promise.all([
         admission ? db.prepare(`
             SELECT user_id FROM users WHERE admission_state='pending' AND COALESCE(review_card_lease, 0)<=?
-                AND (review_card_id IS NULL OR review_card_version<>? OR review_card_count IS NOT (
-                    SELECT COUNT(*) FROM admission_queue WHERE admission_queue.user_id=users.user_id
-                ))
+                AND (review_card_id IS NULL OR review_card_version<>? OR review_card_count IS NOT review_queue_count)
             ORDER BY admission_requested_at LIMIT 4
         `).bind(now, REVIEW_CARD_VERSION).all() : { results: [] },
         db.prepare(`
@@ -2221,10 +2252,26 @@ function makeMathQuestion(maxOps) {
     return { expression, answer };
 }
 
-async function newMathQuestion(id, maxOps, env) {
+function makeDecimalQuestion() {
+    const integer = 1 + randomBelow(100);
+    const tenths = 1 + randomBelow(9);
+    let hundredths;
+    do { hundredths = 10 + randomBelow(90); } while (hundredths === tenths * 10);
+    const short = `${integer}.${tenths}`;
+    const long = `${integer}.${hundredths}`;
+    const operands = randomBelow(2) === 0 ? [short, long] : [long, short];
+    return {
+        kind: 'decimal',
+        expression: operands.join(" 和 "),
+        historyKey: `${short} vs ${long}`,
+        answer: tenths * 10 > hundredths ? short : long
+    };
+}
+
+async function chooseUnusedQuestion(id, generate, env) {
     const choices = new Map(Array.from({ length: 64 }, () => {
-        const question = makeMathQuestion(maxOps);
-        return [question.expression, question];
+        const question = generate();
+        return [question.historyKey || question.expression, question];
     }));
     const saved = await env.TG_BOT_DB.prepare(`
         INSERT OR IGNORE INTO qa_history (user_id, expression)
@@ -2236,6 +2283,16 @@ async function newMathQuestion(id, maxOps, env) {
         RETURNING expression
     `).bind(id, JSON.stringify([...choices.keys()]), id).first();
     return saved ? choices.get(saved.expression) : null;
+}
+
+async function newAutomaticQuestion(id, maxOps, env) {
+    const arithmetic = () => makeMathQuestion(maxOps);
+    const generators = randomBelow(2) === 0 ? [arithmetic, makeDecimalQuestion] : [makeDecimalQuestion, arithmetic];
+    for (const generate of generators) {
+        const question = await chooseUnusedQuestion(id, generate, env);
+        if (question) return question;
+    }
+    return null;
 }
 
 function sendVerificationLock(id, expiresAt, env) {
@@ -2263,9 +2320,9 @@ async function offerQuestion(id, previousQuestion, env, wrong = false) {
     `).bind(pending, id, previousQuestion ?? null, now).run();
     if (!claimed.meta.changes) return;
     try {
-        const math = (await getCfg('qa_mode', env)) === 'math';
-        const content = math
-            ? await newMathQuestion(id, boundedSetting(await getCfg('qa_max_ops', env), DEFAULTS.qa_max_ops, 4), env)
+        const automatic = (await getCfg('qa_mode', env)) === 'math';
+        const content = automatic
+            ? await newAutomaticQuestion(id, boundedSetting(await getCfg('qa_max_ops', env), DEFAULTS.qa_max_ops, 4), env)
             : { expression: await getCfg('verif_q', env), answer: (await getCfg('verif_a', env)).trim() };
         if (!content) {
             await db.prepare("UPDATE users SET qa_question=NULL WHERE user_id=? AND qa_question=?").bind(id, pending).run();
@@ -2273,15 +2330,19 @@ async function offerQuestion(id, previousQuestion, env, wrong = false) {
                 chat_id: id, text: "暂时无法生成新题，请稍后重试或联系管理员。"
             });
         }
+        const heading = wrong ? (automatic ? "❌ 答案错误，请回答新题。" : "❌ 答案错误，请重新回答。") : "❓ 安全提问";
+        const questionText = content.kind === 'decimal' ? `${content.expression} 哪个大？` : `${content.expression} = ?`;
         const prompt = await api(env.BOT_TOKEN, "sendMessage", {
             chat_id: id,
-            text: `${wrong ? (math ? "❌ 答案错误，请回答新题。" : "❌ 答案错误，请重新回答。") : "❓ 安全提问"}\n${content.expression}${math ? " = ?" : ""}`,
-            ...(math ? { reply_markup: { force_reply: true, input_field_placeholder: "请输入整数答案" } } :
-                { parse_mode: "HTML" })
+            text: automatic ? `${heading}\n点开遮罩查看题目，再回复本条消息。\n<tg-spoiler>${escape(questionText)}</tg-spoiler>` :
+                `${heading}\n${content.expression}`,
+            parse_mode: "HTML",
+            ...(automatic && { reply_markup: { force_reply: true,
+                input_field_placeholder: content.kind === 'decimal' ? "请输入较大的数" : "请输入整数答案" } })
         }, 0, false);
         if (!prompt?.message_id) throw new Error("Missing verification prompt message ID");
         await db.prepare("UPDATE users SET qa_question=? WHERE user_id=? AND qa_question=?")
-            .bind(JSON.stringify({ ...content, math, expiresAt: Date.now() + QA_TTL_MS, messageId: prompt.message_id }),
+            .bind(JSON.stringify({ ...content, math: automatic, expiresAt: Date.now() + QA_TTL_MS, messageId: prompt.message_id }),
                 id, pending).run();
     } catch (error) {
         await db.prepare("UPDATE users SET qa_question=NULL WHERE user_id=? AND qa_question=?").bind(id, pending).run();
@@ -2299,7 +2360,9 @@ async function verifyAnswer(id, msg, user, env, rateLimits) {
     if (!question || question.expiresAt <= now) return offerQuestion(id, user.qa_question, env);
     if (!question.messageId) return;
     const answer = msg.text.trim();
-    const correct = question.math ? /^\d{1,3}$/.test(answer) && Number(answer) === question.answer : answer === question.answer;
+    const correct = question.kind === 'decimal'
+        ? /^[1-9]\d{0,2}\.\d{1,12}$/.test(answer) && answer.replace(/0+$/, '') === question.answer.replace(/0+$/, '')
+        : question.math ? /^\d{1,3}$/.test(answer) && Number(answer) === question.answer : answer === question.answer;
     const wrongAt = safeParse(user.qa_wrong_at, []).filter(at => at > now - VERIFY_WINDOW_MS && at <= now);
     if (!correct) wrongAt.push(now);
     const lockedUntil = !correct && wrongAt.length >= QA_WRONG_LIMIT ? now + QA_LOCK_MS : 0;
@@ -2648,11 +2711,11 @@ async function handleAdminConfig(cid, mid, type, key, val, env) {
                 const math = (await getCfg('qa_mode', env)) === 'math';
                 const maxOps = boundedSetting(await getCfg('qa_max_ops', env), DEFAULTS.qa_max_ops, 4);
                 const captcha = captchaOn ? (mode === 'recaptcha' ? "Google" : "Cloudflare") : "已关闭";
-                return render(`基础配置\n网页验证：${captcha}\n问题验证：${qaOn ? "已开启" : "已关闭"}\n题目模式：${math ? `自动算术（最多 ${maxOps} 个运算符）` : "自定义题"}`, { inline_keyboard: [
+                return render(`基础配置\n网页验证：${captcha}\n问题验证：${qaOn ? "已开启" : "已关闭"}\n题目模式：${math ? `自动出题（算术或小数比大小，算术最多 ${maxOps} 个运算符）` : "自定义题"}`, { inline_keyboard: [
                     [{ text: "欢迎语", callback_data: "config:edit:welcome_msg" }],
                     [{ text: "切换网页验证码", callback_data: "config:rotate_mode" }],
                     [{ text: qaOn ? "关闭问题验证" : "开启问题验证", callback_data: `config:toggle:enable_qa_verify:${!qaOn}` }],
-                    [{ text: math ? "使用自定义题" : "使用自动算术题", callback_data: `config:toggle:qa_mode:${math ? "custom" : "math"}` }],
+                    [{ text: math ? "使用自定义题" : "使用自动出题", callback_data: `config:toggle:qa_mode:${math ? "custom" : "math"}` }],
                     math ? [{ text: "设置最大运算符数", callback_data: "config:edit:qa_max_ops" }] :
                         [{ text: "问题", callback_data: "config:edit:verif_q" }, { text: "答案", callback_data: "config:edit:verif_a" }],
                     [back]
