@@ -4,6 +4,9 @@ main = "worker.js"
 compatibility_date = "2026-08-24"
 keep_vars = true
 
+[triggers]
+crons = ["* * * * *"]
+
 [[d1_databases]]
 binding = "TG_BOT_DB"
 database_name = "tg-bot-db"

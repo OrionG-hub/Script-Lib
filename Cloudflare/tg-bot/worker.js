@@ -83,6 +83,10 @@ let migrationPromise = null;
 
 // --- 2. 核心入口 (Entry Point) ---
 export default {
+    async scheduled(_event, env, ctx) {
+        ctx.waitUntil(processAdmissionJobs(env));
+    },
+
     async fetch(req, env, ctx) {
         try {
             const url = new URL(req.url);
@@ -187,10 +191,13 @@ async function deleteCfg(key, env) {
 
 // 获取或初始化用户信息实体
 async function getUser(id, env) {
-    let u = await sql(env, "SELECT * FROM users WHERE user_id = ?", id, 'first');
+    const query = `SELECT users.*, EXISTS (
+        SELECT 1 FROM admission_queue WHERE admission_queue.user_id=users.user_id AND failed_at IS NULL
+    ) AS review_has_queue FROM users WHERE user_id=?`;
+    let u = await sql(env, query, id, 'first');
     if (!u) {
         try { await sql(env, "INSERT OR IGNORE INTO users (user_id, user_state) VALUES (?, 'new')", id); } catch {}
-        u = await sql(env, "SELECT * FROM users WHERE user_id = ?", id, 'first');
+        u = await sql(env, query, id, 'first');
     }
     if (!u) u = { user_id: id, user_state: 'new', is_blocked: 0, is_muted: 0, block_count: 0, first_message_sent: 0, topic_id: null, topic_creating: 0, topic_lock_at: null, card_creating: 0, card_lock_at: null, user_info_json: "{}" };
 
@@ -256,6 +263,10 @@ async function migrateDb(env) {
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS qa_history (
             user_id TEXT NOT NULL, expression TEXT NOT NULL, PRIMARY KEY (user_id, expression)
         )`),
+        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS admission_queue (
+            user_id TEXT NOT NULL, message_id INTEGER NOT NULL, payload TEXT NOT NULL, failed_at INTEGER,
+            PRIMARY KEY (user_id, message_id)
+        )`),
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS rate_limits (bucket_key TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, count INTEGER NOT NULL, limited INTEGER NOT NULL DEFAULT 0)`)
     ]);
     await ensureColumn(env, "users", "is_muted", "INTEGER DEFAULT 0");
@@ -271,6 +282,16 @@ async function migrateDb(env) {
     await ensureColumn(env, "users", "admission_state", "TEXT NOT NULL DEFAULT 'none'");
     await ensureColumn(env, "users", "admission_profile", "TEXT");
     await ensureColumn(env, "users", "admission_requested_at", "INTEGER");
+    await ensureColumn(env, "users", "review_card_id", "INTEGER");
+    await ensureColumn(env, "users", "review_card_count", "INTEGER");
+    await ensureColumn(env, "users", "review_card_lease", "INTEGER");
+    await ensureColumn(env, "users", "review_drain_lease", "INTEGER");
+    await ensureColumn(env, "users", "review_drain_at", "INTEGER");
+    await env.TG_BOT_DB.prepare(`
+        CREATE TRIGGER IF NOT EXISTS admission_reject_clear AFTER UPDATE OF admission_state ON users
+        WHEN OLD.admission_state='pending' AND NEW.admission_state='rejected'
+        BEGIN DELETE FROM admission_queue WHERE user_id=NEW.user_id; END
+    `).run();
     await ensureColumn(env, "messages", "topic_message_id", "TEXT");
     await ensureColumn(env, "processed_updates", "processed_at", "INTEGER DEFAULT 0");
     await ensureColumn(env, "rate_limits", "limited", "INTEGER NOT NULL DEFAULT 0");
@@ -792,7 +813,7 @@ async function handleAdmissionCommand(id, command, args, env) {
     if (!actions.includes(action)) return reply(usage);
     const changed = await changeAdmission(action, target, env);
     if (!changed) return reply("没有符合当前操作的用户。");
-    await notifyAdmissionDecision(action, target, env);
+    await finishAdmissionDecision(action, target, env);
     return reply(`✅ 已更新用户 ${target} 的准入状态。`);
 }
 
@@ -811,13 +832,12 @@ async function changeAdmission(action, target, env, revision = null) {
     const next = action === 'remove' ? 'none' : action === 'approve' ? 'approved' : 'rejected';
     const result = await db.prepare(`
         UPDATE users SET admission_state=?,
-            admission_profile=CASE WHEN ?='approved' THEN admission_profile END,
             admission_requested_at=CASE WHEN ?='approved' THEN admission_requested_at END
         WHERE user_id=? AND admission_state=?
             AND (? IS NULL OR COALESCE(admission_requested_at, 0)=?)
             AND (?='allowlisted' OR user_state='verified')
             AND (?<>'approved' OR (COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0))
-    `).bind(next, next, next, target, previous, revision, revision, previous, next).run();
+    `).bind(next, next, target, previous, revision, revision, previous, next).run();
     return result.meta.changes > 0;
 }
 
@@ -825,21 +845,282 @@ async function notifyAdmissionDecision(action, target, env) {
     if (action !== 'approve' && action !== 'reject') return;
     await api(env.BOT_TOKEN, "sendMessage", {
         chat_id: target,
-        text: action === 'approve' ? "✅ 审批已通过，请重新发送要转达的消息。" : "❌ 您的联系申请未通过。"
+        text: action === 'approve' ? "✅ 审批已通过。等待期间的消息会陆续转发，您也可以继续发送。" : "❌ 您的联系申请未通过。"
     }).catch(error => console.warn("Approval notification failed:", error.message));
 }
 
-async function requestAdmission(id, profile, env) {
+async function requestAdmission(id, profile, env, message = null) {
     const name = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ");
     const label = [name, profile?.username && `@${profile.username}`].filter(Boolean).join(" ")
         .replace(/\s+/g, " ").slice(0, 120);
-    const result = await env.TG_BOT_DB.prepare(`
-        UPDATE users SET admission_state='pending', admission_profile=?, admission_requested_at=?
+    const db = env.TG_BOT_DB;
+    const transition = db.prepare(`
+        UPDATE users SET admission_state='pending', admission_profile=?, admission_requested_at=?,
+            review_card_id=NULL, review_card_count=NULL, review_card_lease=NULL
         WHERE user_id=? AND user_state='verified' AND admission_state='none'
             AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
-    `).bind(label, Date.now(), id).run();
-    if (result.meta.changes) {
-        await api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "✅ 已提交联系申请，请等待管理员审批。" });
+    `).bind(label, Date.now(), id);
+    const shouldQueue = message && isQueuedContactMessage(message);
+    const [result, queued] = shouldQueue
+        ? await db.batch([transition, contactQueueInsert(id, message, env)])
+        : [await transition.run()];
+    if (shouldQueue && !queued.meta.changes && !result.meta.changes) {
+        const fresh = await getUser(id, env);
+        if (hasAdmission(fresh) && !fresh.is_blocked && !fresh.is_muted) return relayApprovedContact(message, fresh, env);
+    }
+    await Promise.all([
+        refreshReviewCard(id, env).catch(error => console.warn("Review card pending retry:", error.message)),
+        result.meta.changes && api(env.BOT_TOKEN, "sendMessage", {
+            chat_id: id, text: "✅ 已提交联系申请。审批通过后，等待期间发送的消息会转发给管理员。"
+        }).catch(error => console.warn("Application acknowledgement failed:", error.message))
+    ]);
+}
+
+const REVIEW_TOPIC_KEY = 'review_topic_id';
+const REVIEW_LEASE_MS = 180000;
+const REVIEW_BATCH_SIZE = 4;
+
+function isQueuedContactMessage(msg) {
+    return msg.text !== '/start' && !parseDelCommand(msg.text || "");
+}
+
+function contactQueueInsert(id, msg, env, afterApproval = false) {
+    return env.TG_BOT_DB.prepare(`
+        INSERT OR IGNORE INTO admission_queue (user_id, message_id, payload)
+        SELECT user_id, ?, ? FROM users WHERE user_id=?
+            AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
+            AND ((?=0 AND admission_state='pending' AND user_state='verified') OR
+                (?=1 AND (admission_state='allowlisted' OR (admission_state='approved' AND user_state='verified'))
+                    AND EXISTS (SELECT 1 FROM admission_queue WHERE user_id=? AND failed_at IS NULL)))
+    `).bind(msg.message_id, JSON.stringify(msg), id, Number(afterApproval), Number(afterApproval), id);
+}
+
+async function relayApprovedContact(msg, user, env) {
+    if (user.review_has_queue) {
+        const queued = await contactQueueInsert(user.user_id, msg, env, true).run();
+        if (queued.meta.changes) return drainAdmissionQueue(user.user_id, env);
+        user = await getUser(user.user_id, env);
+        if (!hasAdmission(user) || user.is_blocked || user.is_muted || user.review_has_queue) return;
+    }
+    return handleVerifiedMsg(msg, user, env);
+}
+
+async function getReviewTopic(env, create = false) {
+    const db = env.TG_BOT_DB;
+    const row = await db.prepare("SELECT value FROM config WHERE key=?").bind(REVIEW_TOPIC_KEY).first();
+    if (/^[1-9]\d*$/.test(row?.value || '')) return Number(row.value);
+    if (!create) return null;
+
+    const now = Date.now();
+    const lease = `creating:${now + REVIEW_LEASE_MS}`;
+    const claimed = await db.prepare(`
+        INSERT INTO config (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        WHERE config.value='' OR (config.value LIKE 'creating:%' AND CAST(substr(config.value, 10) AS INTEGER)<=?)
+    `).bind(REVIEW_TOPIC_KEY, lease, now).run();
+    if (!claimed.meta.changes) return null;
+    try {
+        const topic = await api(env.BOT_TOKEN, "createForumTopic", {
+            chat_id: env.ADMIN_GROUP_ID, name: "待审批"
+        }, 0, false);
+        if (!topic?.message_thread_id) throw new Error("待审批话题未创建");
+        await db.prepare("UPDATE config SET value=? WHERE key=? AND value=?")
+            .bind(String(topic.message_thread_id), REVIEW_TOPIC_KEY, lease).run();
+        return topic.message_thread_id;
+    } catch (error) {
+        await db.prepare("DELETE FROM config WHERE key=? AND value=?").bind(REVIEW_TOPIC_KEY, lease).run();
+        throw error;
+    }
+}
+
+async function refreshReviewCard(id, env) {
+    const db = env.TG_BOT_DB;
+    const now = Date.now();
+    const lease = now + REVIEW_LEASE_MS;
+    const row = await db.prepare(`
+        UPDATE users SET review_card_lease=? WHERE user_id=? AND admission_state='pending'
+            AND COALESCE(review_card_lease, 0)<=?
+        RETURNING admission_profile, admission_requested_at, review_card_id, review_card_count
+    `).bind(lease, id, now).first();
+    if (!row) return;
+
+    let topic;
+    try {
+        topic = await getReviewTopic(env, true);
+        if (!topic) return;
+        const countQueue = () => db.prepare("SELECT COUNT(*) AS total FROM admission_queue WHERE user_id=?").bind(id).first();
+        let cardId = row.review_card_id;
+        let shownCount = row.review_card_count;
+        for (let pass = 0; pass < 2; pass++) {
+            const { total } = await countQueue();
+            if (cardId && shownCount === total) return;
+            const requested = new Date(row.admission_requested_at).toLocaleString('zh-CN', {
+                timeZone: 'Asia/Shanghai', hour12: false
+            });
+            const body = {
+                chat_id: env.ADMIN_GROUP_ID,
+                text: `📥 联系申请\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`,
+                link_preview_options: { is_disabled: true },
+                reply_markup: { inline_keyboard: [[
+                    { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` },
+                    { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` }
+                ]] }
+            };
+            if (cardId) {
+                try {
+                    await api(env.BOT_TOKEN, "editMessageText", { ...body, message_id: cardId });
+                } catch (error) {
+                    if (isMessageMissing(error)) cardId = null;
+                    else if (!isMessageNotModified(error)) throw error;
+                }
+            }
+            if (!cardId) {
+                const card = await api(env.BOT_TOKEN, "sendMessage", { ...body, message_thread_id: topic }, 0, false);
+                cardId = card.message_id;
+            }
+            const saved = await db.prepare(`
+                UPDATE users SET review_card_id=?, review_card_count=?
+                WHERE user_id=? AND admission_state='pending' AND review_card_lease=? AND admission_requested_at=?
+            `).bind(cardId, total, id, lease, row.admission_requested_at).run();
+            if (!saved.meta.changes) return;
+            shownCount = total;
+        }
+    } catch (error) {
+        if (topic && isTopicMissing(error)) {
+            await db.batch([
+                db.prepare(`
+                    UPDATE users SET review_card_id=NULL, review_card_count=NULL
+                    WHERE admission_state='pending' AND EXISTS (SELECT 1 FROM config WHERE key=? AND value=?)
+                `).bind(REVIEW_TOPIC_KEY, String(topic)),
+                db.prepare("DELETE FROM config WHERE key=? AND value=?").bind(REVIEW_TOPIC_KEY, String(topic))
+            ]);
+        }
+        throw error;
+    } finally {
+        await db.prepare("UPDATE users SET review_card_lease=NULL WHERE user_id=? AND review_card_lease=?")
+            .bind(id, lease).run();
+    }
+}
+
+async function finishAdmissionDecision(action, id, env) {
+    await Promise.all([
+        notifyAdmissionDecision(action, id, env),
+        (action === 'approve' || action === 'reject') && settleReviewCard(action, id, env)
+            .catch(error => console.warn("Review card status update failed:", error.message)),
+        (action === 'approve' || action === 'add') && drainAdmissionQueue(id, env)
+    ]);
+}
+
+async function settleReviewCard(action, id, env) {
+    const row = await env.TG_BOT_DB.prepare(
+        "SELECT admission_profile, review_card_id FROM users WHERE user_id=? AND admission_state=?"
+    ).bind(id, action === 'approve' ? 'approved' : 'rejected').first();
+    if (!row?.review_card_id) return;
+    return api(env.BOT_TOKEN, "editMessageText", {
+        chat_id: env.ADMIN_GROUP_ID, message_id: row.review_card_id,
+        text: `${action === 'approve' ? "✅ 已批准" : "❌ 已拒绝，待转发消息已清空"}\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}`,
+        link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: [] }
+    });
+}
+
+async function handleReviewCardCallback(cb, env) {
+    const [, action, id, revision] = cb.data.split(':');
+    const msg = cb.message;
+    const topic = await getReviewTopic(env);
+    const answer = (text, show_alert = false) => api(env.BOT_TOKEN, "answerCallbackQuery", {
+        callback_query_id: cb.id, text, show_alert
+    });
+    if (!topic || !msg || String(msg.chat.id) !== String(env.ADMIN_GROUP_ID) || msg.message_thread_id !== topic ||
+        !(await isPrimaryAdmin(cb.from.id, env))) return answer("无审批权限。", true);
+    if (!['approve', 'reject'].includes(action) || !/^[1-9]\d{0,15}$/.test(id || '') ||
+        !/^\d{1,15}$/.test(revision || '')) return answer("审批卡已失效。", true);
+    const card = await env.TG_BOT_DB.prepare("SELECT review_card_id FROM users WHERE user_id=? AND admission_state='pending'")
+        .bind(id).first();
+    if (card?.review_card_id !== msg.message_id) return answer("审批卡已失效。", true);
+    const changed = await changeAdmission(action, id, env, Number(revision));
+    return Promise.all([
+        answer(changed ? "已处理。" : "申请状态已变化或当前无法操作。")
+            .catch(error => console.warn("Review card acknowledgement failed:", error.message)),
+        changed && finishAdmissionDecision(action, id, env)
+    ]);
+}
+
+async function drainAdmissionQueue(id, env) {
+    const db = env.TG_BOT_DB;
+    const now = Date.now();
+    const lease = now + REVIEW_LEASE_MS;
+    const claimed = await db.prepare(`
+        UPDATE users SET review_drain_lease=?, review_drain_at=? WHERE user_id=? AND COALESCE(review_drain_lease, 0)<=?
+            AND (admission_state='allowlisted' OR (admission_state='approved' AND user_state='verified'))
+            AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
+            AND EXISTS (SELECT 1 FROM admission_queue WHERE user_id=? AND failed_at IS NULL)
+    `).bind(lease, now, id, now, id).run();
+    if (!claimed.meta.changes) return;
+    try {
+        const { results } = await db.prepare(`
+            SELECT message_id FROM admission_queue WHERE user_id=? AND failed_at IS NULL ORDER BY message_id LIMIT ?
+        `).bind(id, REVIEW_BATCH_SIZE).all();
+        for (const row of results) {
+            const user = await getUser(id, env);
+            if (!hasAdmission(user) || user.is_blocked || user.is_muted || user.review_drain_lease !== lease) break;
+            const mapped = await db.prepare("SELECT topic_message_id FROM messages WHERE user_id=? AND message_id=?")
+                .bind(id, String(row.message_id)).first();
+            if (!mapped?.topic_message_id) {
+                const current = await db.prepare("SELECT payload FROM admission_queue WHERE user_id=? AND message_id=?")
+                    .bind(id, row.message_id).first();
+                if (!current) continue;
+                const msg = JSON.parse(current.payload);
+                try {
+                    if (await passesMessageFilters(msg, user, env)) await relayToTopic(msg, user, env, true);
+                } catch (error) {
+                    if (!/message (to copy not found|can.t be copied)|wrong (file identifier|remote file)|file reference expired/i.test(error.message)) throw error;
+                    await db.prepare("UPDATE admission_queue SET failed_at=? WHERE user_id=? AND message_id=?")
+                        .bind(Date.now(), id, row.message_id).run();
+                    if (user.topic_id) await api(env.BOT_TOKEN, "sendMessage", {
+                        chat_id: env.ADMIN_GROUP_ID, message_thread_id: user.topic_id,
+                        text: `⚠️ Telegram 无法补发消息 ${row.message_id}，原始记录已保留。`
+                    }).catch(() => {});
+                    continue;
+                }
+            }
+            await db.prepare("DELETE FROM admission_queue WHERE user_id=? AND message_id=?")
+                .bind(id, row.message_id).run();
+        }
+    } catch (error) {
+        console.warn("Queued contact message pending retry:", error.message);
+    } finally {
+        await db.prepare("UPDATE users SET review_drain_lease=NULL WHERE user_id=? AND review_drain_lease=?")
+            .bind(id, lease).run();
+    }
+}
+
+async function processAdmissionJobs(env) {
+    await dbInit(env);
+    const db = env.TG_BOT_DB;
+    const now = Date.now();
+    const { admission } = await getContactPolicy(env);
+    const [cards, deliveries] = await Promise.all([
+        admission ? db.prepare(`
+            SELECT user_id FROM users WHERE admission_state='pending' AND COALESCE(review_card_lease, 0)<=?
+                AND (review_card_id IS NULL OR review_card_count IS NOT (
+                    SELECT COUNT(*) FROM admission_queue WHERE admission_queue.user_id=users.user_id
+                ))
+            ORDER BY admission_requested_at LIMIT 4
+        `).bind(now).all() : { results: [] },
+        db.prepare(`
+            SELECT user_id FROM users WHERE COALESCE(review_drain_lease, 0)<=?
+                AND (admission_state='allowlisted' OR (admission_state='approved' AND user_state='verified'))
+                AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
+                AND EXISTS (SELECT 1 FROM admission_queue WHERE admission_queue.user_id=users.user_id AND failed_at IS NULL)
+            ORDER BY review_drain_at, user_id LIMIT 2
+        `).bind(now).all()
+    ]);
+    const results = await Promise.allSettled([
+        ...cards.results.map(row => refreshReviewCard(row.user_id, env)),
+        ...deliveries.results.map(row => drainAdmissionQueue(row.user_id, env))
+    ]);
+    for (const result of results) {
+        if (result.status === 'rejected') console.warn("Admission job failed:", result.reason?.message);
     }
 }
 
@@ -892,15 +1173,24 @@ async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLim
             if (text === "/start") return api(env.BOT_TOKEN, "sendMessage", {
                 chat_id: id, text: u.admission_state === 'pending' ? "⏳ 您的联系申请正在等待审批。" : "❌ 您的联系申请未通过。"
             });
+            if (u.admission_state === 'pending' && isQueuedContactMessage(msg)) {
+                const queued = await contactQueueInsert(id, msg, env).run();
+                if (!queued.meta.changes) {
+                    const fresh = await getUser(id, env);
+                    if (hasAdmission(fresh) && !fresh.is_blocked && !fresh.is_muted) return relayApprovedContact(msg, fresh, env);
+                    return;
+                }
+                await refreshReviewCard(id, env).catch(error => console.warn("Review card pending retry:", error.message));
+            }
             return;
         }
-        if (u.user_state === 'verified') return requestAdmission(id, msg.from, env);
+        if (u.user_state === 'verified') return requestAdmission(id, msg.from, env, msg);
 
         const isCaptchaOn = await getBool('enable_verify', env);
         const isQAOn = await getBool('enable_qa_verify', env);
         if (!isCaptchaOn && !isQAOn) {
             await updUser(id, { user_state: 'verified' }, env);
-            if (approvalRequired) return requestAdmission(id, msg.from, env);
+            if (approvalRequired) return requestAdmission(id, msg.from, env, msg);
         } else {
             if (text === "/start" || (u.user_state === 'pending_verification' && isQAOn && text)) {
                 if (Number(u.qa_locked_until) > Date.now()) return sendVerificationLock(id, u.qa_locked_until, env);
@@ -931,6 +1221,7 @@ async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLim
             reply_to_message_id: msg.message_id
         });
     }
+    if (approvalRequired && !trusted) return relayApprovedContact(msg, u, env);
     return handleVerifiedMsg(msg, u, env);
 }
 
@@ -1156,7 +1447,7 @@ async function releaseCardLock(env, uid, lockAt) {
 }
 
 // --- 核心：消息转发与话题流控引擎 ---
-async function relayToTopic(msg, u, env) {
+async function relayToTopic(msg, u, env, queued = false) {
     const uMeta = getUMeta(msg.from, u, msg.date), uid = u.user_id;
     let tid = u.topic_id;
 
@@ -1169,7 +1460,10 @@ async function relayToTopic(msg, u, env) {
     if (!tid) {
         if (CACHE.user_locks[uid]) {
             tid = await waitForExistingTopic(env, uid);
-            if (!tid) return api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "系统忙，请稍后再试" });
+            if (!tid) {
+                if (queued) throw new Error("用户话题正在创建");
+                return api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "系统忙，请稍后再试" });
+            }
         }
     }
 
@@ -1183,7 +1477,10 @@ async function relayToTopic(msg, u, env) {
                 locked = await acquireTopicLock(env, uid);
                 if (!locked) {
                     tid = await waitForExistingTopic(env, uid);
-                    if (!tid) return api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "系统忙，请稍后再试" });
+                    if (!tid) {
+                        if (queued) throw new Error("用户话题正在创建");
+                        return api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "系统忙，请稍后再试" });
+                    }
                 }
             }
 
@@ -1200,6 +1497,7 @@ async function relayToTopic(msg, u, env) {
         } catch (e) {
             console.error("Topic Creation Failed:", e);
             if (locked) await releaseTopicLock(env, uid).catch(() => {});
+            if (queued) throw e;
             return api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "系统忙，请稍后再试" });
         } finally {
             delete CACHE.user_locks[uid];
@@ -1236,7 +1534,9 @@ async function relayToTopic(msg, u, env) {
                 text: customHtml,
                 parse_mode: "HTML",
                 reply_to_message_id: topicReplyToMsgId
-            });
+            }, 0, !queued);
+        } else if (queued) {
+            forwardedMsg = await deliverAdminMessageToUser(msg, env.ADMIN_GROUP_ID, topicReplyToMsgId, env, tid);
         } else {
             // 标准转发处理：统一使用 copyMessage 以支持引用关系
             try {
@@ -1271,17 +1571,24 @@ async function relayToTopic(msg, u, env) {
         // 构建映射关联池，支撑双向回复寻址
         if (forwardedMsg && forwardedMsg.message_id) {
             const storeText = msg.text || msg.caption || "[Media]";
-            await sql(env, "INSERT OR REPLACE INTO messages (user_id, message_id, text, date, topic_message_id) VALUES (?,?,?,?,?)",
-                [uid, msg.message_id.toString(), storeText, msg.date, forwardedMsg.message_id.toString()]);
+            const query = "INSERT OR REPLACE INTO messages (user_id, message_id, text, date, topic_message_id) VALUES (?,?,?,?,?)";
+            const values = [uid, msg.message_id.toString(), storeText, queued ? Math.floor(Date.now() / 1000) : msg.date,
+                forwardedMsg.message_id.toString()];
+            if (queued) await env.TG_BOT_DB.prepare(query).bind(...values).run();
+            else await sql(env, query, values);
         }
+
+        if (queued && !forwardedMsg?.message_id) throw new Error("排队消息未确认转发");
 
         // 下游归档链路：数据备份
         await handleBackup(msg, uMeta, env);
 
     } catch (e) {
         console.error("Relay Failed:", e);
+        if (queued && !isTopicMissing(e)) throw e;
         if (isTopicMissing(e)) {
-            await updUser(uid, { topic_id: null, topic_creating: false, topic_lock_at: null }, env); u.topic_id = null; return relayToTopic(msg, u, env);
+            await updUser(uid, { topic_id: null, topic_creating: false, topic_lock_at: null }, env); u.topic_id = null; if (queued) throw e;
+            return relayToTopic(msg, u, env);
         } else {
             await api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "❌ 发送失败，系统异常" });
         }
@@ -1526,9 +1833,9 @@ const withoutEntityPayload = (body) => {
     return next;
 };
 
-async function apiWithDeliveryFallback(env, method, body) {
+async function apiWithDeliveryFallback(env, method, body, retryAmbiguous = true) {
     try {
-        return await api(env.BOT_TOKEN, method, body);
+        return await api(env.BOT_TOKEN, method, body, 0, retryAmbiguous);
     } catch (firstErr) {
         const candidates = [];
         const hasReplyTarget = body.reply_to_message_id !== undefined;
@@ -1547,7 +1854,7 @@ async function apiWithDeliveryFallback(env, method, body) {
         for (const candidate of candidates) {
             try {
                 console.warn(`Delivery fallback [${method}]: ${candidate.reason}`);
-                return await api(env.BOT_TOKEN, method, candidate.body);
+                return await api(env.BOT_TOKEN, method, candidate.body, 0, retryAmbiguous);
             } catch (candidateErr) {
                 lastErr = candidateErr;
             }
@@ -1556,21 +1863,23 @@ async function apiWithDeliveryFallback(env, method, body) {
     }
 }
 
-async function deliverAdminMessageToUser(msg, uid, replyToMsgId, env) {
+async function deliverAdminMessageToUser(msg, uid, replyToMsgId, env, threadId) {
     const reply = withReplyTarget(replyToMsgId);
-    const base = { chat_id: uid, ...reply };
+    const base = { chat_id: uid, ...reply, ...(threadId && { message_thread_id: threadId }) };
+
+    const send = (method, body) => apiWithDeliveryFallback(env, method, body, !threadId);
 
     if (msg.text) {
         const body = { ...base, text: msg.text };
         if (msg.entities) body.entities = msg.entities;
-        return apiWithDeliveryFallback(env, "sendMessage", body);
+        return send("sendMessage", body);
     }
 
     if (msg.photo) {
         const body = { ...base, photo: msg.photo[msg.photo.length - 1].file_id };
         if (msg.caption) body.caption = msg.caption;
         if (msg.caption_entities) body.caption_entities = msg.caption_entities;
-        return apiWithDeliveryFallback(env, "sendPhoto", body);
+        return send("sendPhoto", body);
     }
 
     const mediaMap = [
@@ -1588,11 +1897,11 @@ async function deliverAdminMessageToUser(msg, uid, replyToMsgId, env) {
         const body = { ...base, [param]: msg[field].file_id };
         if (msg.caption) body.caption = msg.caption;
         if (msg.caption_entities) body.caption_entities = msg.caption_entities;
-        return apiWithDeliveryFallback(env, method, body);
+        return send(method, body);
     }
 
     if (msg.location) {
-        return apiWithDeliveryFallback(env, "sendLocation", {
+        return send("sendLocation", {
             ...base,
             latitude: msg.location.latitude,
             longitude: msg.location.longitude
@@ -1600,7 +1909,7 @@ async function deliverAdminMessageToUser(msg, uid, replyToMsgId, env) {
     }
 
     if (msg.contact) {
-        return apiWithDeliveryFallback(env, "sendContact", {
+        return send("sendContact", {
             ...base,
             phone_number: msg.contact.phone_number,
             first_name: msg.contact.first_name,
@@ -1608,11 +1917,10 @@ async function deliverAdminMessageToUser(msg, uid, replyToMsgId, env) {
         });
     }
 
-    return apiWithDeliveryFallback(env, "copyMessage", {
-        chat_id: uid,
+    return send("copyMessage", {
+        ...base,
         from_chat_id: msg.chat.id,
-        message_id: msg.message_id,
-        ...reply
+        message_id: msg.message_id
     });
 }
 
@@ -1754,7 +2062,14 @@ async function handleAdminReply(msg, env) {
 
 async function handleEdit(msg, env, { trusted, approvalRequired }) {
     const u = await getUser(msg.from.id.toString(), env);
-    if (!u.topic_id || u.is_blocked || u.is_muted) return;
+    if (u.is_blocked || u.is_muted) return;
+    if (approvalRequired && !trusted && (u.admission_state === 'pending' || hasAdmission(u))) {
+        const updated = await env.TG_BOT_DB.prepare(`
+            UPDATE admission_queue SET payload=? WHERE user_id=? AND message_id=? AND failed_at IS NULL
+        `).bind(JSON.stringify(msg), u.user_id, msg.message_id).run();
+        if (updated.meta.changes || u.admission_state === 'pending') return;
+    }
+    if (!u.topic_id) return;
     if (!trusted && !(approvalRequired ? hasAdmission(u) : u.user_state === 'verified')) return;
 
     const messageId = String(msg.message_id);
@@ -1978,6 +2293,7 @@ async function handleCallback(cb, env) {
     const [act, p1, p2, p3] = data.split(':');
 
     if (act === 'admit') return handleAdmissionCallback(cb, env);
+    if (act === 'reviewcard') return handleReviewCardCallback(cb, env);
 
     if (act === 'note' && p1 === 'set') {
         if (!msg || msg.chat.id.toString() !== env.ADMIN_GROUP_ID || !(await isAuthAdmin(from.id, env))) {
@@ -2261,7 +2577,7 @@ async function handleAdmissionCallback(cb, env) {
         answer(changed ? "操作成功。" : "用户状态已变化，或当前无法操作。")
             .catch(error => console.warn("Admission callback acknowledgement failed:", error.message)),
         showAdmissionList(id, messageId, view, page, env),
-        changed && notifyAdmissionDecision(operation, target, env)
+        changed && finishAdmissionDecision(operation, target, env)
     ]);
 }
 

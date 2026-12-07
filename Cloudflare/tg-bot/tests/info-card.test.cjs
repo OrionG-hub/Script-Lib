@@ -44,7 +44,7 @@ async function fixture(t, options = {}) {
         const override = await options.respond?.(call);
         if (override) return override;
         if (call.method === 'getUserProfilePhotos') return ok({ photos: options.photo === false ? [] : [[{ file_id: 'avatar' }]] });
-        if (call.method === 'createForumTopic') return ok({ message_thread_id: 7 });
+        if (call.method === 'createForumTopic') return ok({ message_thread_id: call.body.name === '待审批' ? 88 : 7 });
         if (call.method.startsWith('send') || call.method === 'copyMessage') return ok({ message_id: nextId++ });
         return ok(true);
     };
@@ -562,10 +562,10 @@ function adminUpdate(n, text, admin = 99) {
     return privateUpdate(n, { text, chat: { id: admin, type: 'private' }, from: { id: admin } });
 }
 
-test('integration: a verified stranger waits for a primary admin before any topic is created', async t => {
+test('integration: a verified stranger waits for a primary admin before a personal topic is created', async t => {
     const f = await fixture(t, { topic: null, legacy: true });
     await f.bot.handleUpdate(privateUpdate(1, { text: 'first message' }), f.env, {});
-    assert(!f.calls.some(c => ['createForumTopic', 'copyMessage'].includes(c.method)));
+    assert(!f.calls.some(c => c.method === 'copyMessage' || (c.method === 'createForumTopic' && c.body.name !== '待审批')));
     await f.instance().handleUpdate(adminUpdate(2, '/review'), f.env, {});
     assert(f.calls.some(c => c.method === 'sendMessage' && c.body.chat_id === '99' && /42.*Alice/s.test(c.body.text)));
     await f.bot.setCfg('authorized_admins', '["98"]', f.env);
@@ -575,6 +575,8 @@ test('integration: a verified stranger waits for a primary admin before any topi
     await f.instance().handleUpdate(adminUpdate(5, '/review approve 42'), f.env, {});
     await f.bot.handleUpdate(privateUpdate(6, { text: 'now allowed' }), f.env, {});
     assert.deepEqual(f.calls.filter(c => c.method === 'copyMessage').map(c => c.body.message_id), [6]);
+    assert.deepEqual(f.calls.filter(c => String(c.body.message_thread_id) === '7' &&
+        ['first message', 'still waiting'].includes(c.body.text)).map(c => c.body.text), ['first message', 'still waiting']);
 });
 
 test('integration: whitelist skips both gates while bans and revocation still apply', async t => {
@@ -602,7 +604,7 @@ test('integration: question success queues the user and rejection requires a res
     await f.bot.handleUpdate(adminUpdate(6, '/review approve 42'), f.env, {});
     await f.bot.handleUpdate(privateUpdate(7, { text: 'still rejected' }), f.env, {});
     assert(!f.calls.some(c => c.method === 'copyMessage'));
-    assert(!f.calls.some(c => c.body.chat_id === '-100'));
+    assert(!f.calls.some(c => c.body.chat_id === '-100' && /old edit|消息修改|still rejected/.test(c.body.text)));
     await f.bot.handleUpdate(adminUpdate(8, '/reset 42'), f.env, {});
     assert.equal((await f.bot.getUser('42', f.env)).user_state, 'new');
 });
@@ -614,7 +616,7 @@ test('a legacy topic and message mapping do not grant access while approval is p
     await f.bot.handleUpdate(privateUpdate(11, { message_id: 1, text: 'old edit' }, 'edited_message'), f.env, {});
     await f.bot.handleUpdate(privateUpdate(12, { text: '/del', reply_to_message: { message_id: 1 } }), f.env, {});
     assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'pending');
-    assert(!f.calls.some(c => c.body.chat_id === '-100'));
+    assert(!f.calls.some(c => c.body.chat_id === '-100' && /old edit|消息修改|still rejected/.test(c.body.text)));
 });
 
 test('an enabled but unconfigured web check does not fall back to question-only approval', async t => {
@@ -925,4 +927,72 @@ test('integration: a delayed web start cannot replace an already active question
     const user = await f.bot.getUser('42', f.env);
     assert.equal(user.user_state, 'pending_verification');
     assert(JSON.parse(user.qa_question).messageId);
+});
+
+test('integration: forum approval card updates the queue count and approval replays buffered messages in order', async t => {
+    const f = await fixture(t, { topic: null, legacy: true, respond: call => {
+        if (call.method === 'createForumTopic' && call.body.name === '待审批') return ok({ message_thread_id: 88 });
+    } });
+    await f.bot.handleUpdate(privateUpdate(3, { text: 'later' }), f.env, {});
+    await f.instance().handleUpdate(privateUpdate(1, { text: 'earlier' }), f.env, {});
+    const card = f.calls.find(c => c.method === 'sendMessage' && c.body.message_thread_id === 88 && c.body.reply_markup);
+    assert.match(card?.body.text || '', /Alice.*@alice.*42/s);
+    const update = f.calls.findLast(c => c.method === 'editMessageText' && /待转发.*2/.test(c.body.text));
+    assert(update);
+    assert(!f.calls.some(c => c.body.chat_id === '-100' && ['earlier', 'later'].includes(c.body.text)));
+    const approve = card.body.reply_markup.inline_keyboard.flat().find(b => b.text === '批准');
+    const click = (n, admin, thread = 88) => f.bot.handleUpdate({ update_id: n, callback_query: {
+        id: String(n), data: approve.callback_data, from: { id: admin },
+        message: { chat: { id: -100, type: 'supergroup' }, message_id: update.body.message_id, message_thread_id: thread }
+    } }, f.env, {});
+    await click(4, 98);
+    await click(5, 99, 89);
+    assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'pending');
+    await click(6, 99);
+    await click(7, 99);
+    assert.deepEqual(f.calls.filter(c => String(c.body.message_thread_id) === '7' && ['earlier', 'later'].includes(c.body.text))
+        .map(c => c.body.text), ['earlier', 'later']);
+});
+
+test('integration: pending messages survive cleanup, and rejection removes the entire queue', async t => {
+    let now = 100_000;
+    const f = await fixture(t, { legacy: true, random: () => 0, now: () => now });
+    await f.bot.handleUpdate(privateUpdate(1, { text: 'first' }), f.env, {});
+    now += 100 * 24 * 60 * 60 * 1000;
+    const jobs = [];
+    const update = await f.bot.worker.fetch(new Request('https://test.invalid/', {
+        method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': 'test-secret' },
+        body: JSON.stringify(privateUpdate(2, { text: 'second' }))
+    }), f.env, { waitUntil: promise => jobs.push(promise) });
+    assert.equal(update.status, 200);
+    await Promise.all(jobs);
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS total FROM admission_queue').get().total, 2);
+    const card = f.calls.find(c => c.body.message_thread_id === 88 && c.body.reply_markup);
+    const reject = card.body.reply_markup.inline_keyboard[0].find(button => button.text === '拒绝');
+    const cardId = (await f.bot.getUser('42', f.env)).review_card_id;
+    await f.instance().handleUpdate({ update_id: 3, callback_query: {
+        id: 'reject', data: reject.callback_data, from: { id: 99 },
+        message: { chat: { id: -100, type: 'supergroup' }, message_id: cardId, message_thread_id: 88 }
+    } }, f.env, {});
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS total FROM admission_queue').get().total, 0);
+    assert(!f.calls.some(c => c.body.chat_id === '-100' && ['first', 'second'].includes(c.body.text)));
+});
+
+test('integration: scheduled replay resumes the backlog and rechecks the latest queued edit', async t => {
+    const f = await fixture(t, { legacy: true });
+    for (let i = 1; i <= 8; i++) {
+        await f.bot.handleUpdate(privateUpdate(i, { text: `queued ${i}` }), f.env, {});
+    }
+    await f.bot.handleUpdate(privateUpdate(9, { message_id: 8, text: 'promotion' }, 'edited_message'), f.env, {});
+    await f.bot.setCfg('block_keywords', '["promotion"]', f.env);
+    await f.bot.handleUpdate(adminUpdate(10, '/review approve 42'), f.env, {});
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS total FROM admission_queue').get().total, 4);
+    const jobs = [];
+    await f.instance().worker.scheduled({}, f.env, { waitUntil: promise => jobs.push(promise) });
+    await Promise.all(jobs);
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS total FROM admission_queue').get().total, 0);
+    const delivered = f.calls.filter(c => String(c.body.message_thread_id) === '7' && /^queued /.test(c.body.text))
+        .map(c => c.body.text);
+    assert.deepEqual(delivered, Array.from({ length: 7 }, (_, i) => `queued ${i + 1}`));
+    assert(!f.calls.some(c => String(c.body.message_thread_id) === '7' && c.body.text === 'promotion'));
 });
