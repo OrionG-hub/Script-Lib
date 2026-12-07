@@ -23,7 +23,7 @@ yi'xia# Telegram Bot Worker
 - ✅ 支持管理员编辑 topic 内消息后，主动通知用户"对方修改了消息"
 
 ### 安全加固
-- ✅ 支持 Webhook secret 校验，配置 `TELEGRAM_WEBHOOK_SECRET` 后会拒绝非 Telegram webhook 请求
+- ✅ Telegram Webhook 强制校验密钥。密钥缺失或不匹配时拒绝请求。
 - ✅ 网页验证提交会校验 Telegram WebApp `initData`，并使用 nonce 防止伪造 `user_id`
 - ✅ 管理员 ID 与协管 ID 使用精确匹配，避免字符串片段误判
 - ✅ 屏蔽词和自动回复正则使用安全包装，降低坏正则导致 Worker 异常或 ReDoS 的风险
@@ -49,10 +49,14 @@ yi'xia# Telegram Bot Worker
 - 支持 Cloudflare Turnstile 或 Google reCAPTCHA 人机验证
 - 支持二次问答验证
 - 支持验证码模式动态切换（Turnstile ↔ reCAPTCHA ↔ 关闭）
-- 验证状态持久化，无需重复验证
+- 验证状态持久化。白名单用户跳过验证与审批，其他用户完成已启用的验证后进入待审批队列。
+- 主管理员可在 Bot 私聊发送 `/reset <用户 ID>` 重置验证和审批并作废旧挑战。原话题、封禁状态及白名单保留。
+- 网页验证提交每分钟每 IP 最多 30 次、每已验签 Telegram 账号最多 10 次，包含失败请求。超限返回 HTTP 429。
 
 ### 消息类型控制
-- 支持文本、媒体、链接、转发、频道转发、音频、贴纸/GIF 等类型过滤
+- 独立检查文本、媒体、链接、音频、贴纸/GIF 及转发来源。转发总开关与个人、群组、频道转发开关同时生效。
+- 用户编辑消息时，只同步有转发记录且仍通过用户状态和内容检查的消息。
+- 非管理员私聊消息及编辑按固定窗口限流，每用户每 2 秒最多 6 条，全局每 10 秒最多 250 条。超限消息不会转发。
 - 管理员可单独控制每种消息类型的转发开关
 - 管理员不受过滤限制，所有消息类型均可发送
 
@@ -93,6 +97,7 @@ yi'xia# Telegram Bot Worker
 | `ADMIN_IDS` | 主管理员 Telegram user id，多个用英文或中文逗号分隔 |
 | `ADMIN_GROUP_ID` | 管理员论坛群 ID，通常是 `-100...` |
 | `WORKER_URL` | Worker 公开访问地址，不要带结尾斜杠 |
+| `TELEGRAM_WEBHOOK_SECRET` | Telegram Webhook 密钥，必须与 `setWebhook` 的 `secret_token` 相同 |
 
 ## 可选环境变量
 
@@ -105,7 +110,6 @@ yi'xia# Telegram Bot Worker
 | `WELCOME_MESSAGE` | 默认欢迎语，对应配置项 `welcome_msg` |
 | `VERIF_QUESTION` | 默认问答验证问题，对应 `verif_q` |
 | `VERIF_ANSWER` | 默认问答验证答案，对应 `verif_a` |
-| `TELEGRAM_WEBHOOK_SECRET` | Telegram Webhook secret token，配置后会校验请求头 |
 
 大多数运行时配置也可以在管理员面板中调整，并优先保存到 D1。
 
@@ -122,6 +126,7 @@ TG_BOT_DB
 - `config`：配置项。
 - `users`：用户状态、封禁状态、topic 映射、用户资料。
 - `messages`：用户消息与管理员群 topic 消息的映射。
+- `rate_limits`：跨 Worker 实例共享的短期限流计数，过期记录由 Worker 自动清理。
 
 ## 默认配置
 
@@ -148,17 +153,9 @@ TG_BOT_DB
 3. 给 Bot 管理员权限，至少需要发消息、管理话题、置顶消息等能力。
 4. 在 Cloudflare 创建 D1 数据库并绑定为 `TG_BOT_DB`。
 5. 创建 Worker，把 [tg-bot.js](tg-bot.js) 作为 Worker 代码。
-6. 配置环境变量 `BOT_TOKEN`、`ADMIN_IDS`、`ADMIN_GROUP_ID`、`WORKER_URL`。
+6. 配置环境变量 `BOT_TOKEN`、`ADMIN_IDS`、`ADMIN_GROUP_ID`、`WORKER_URL`、`TELEGRAM_WEBHOOK_SECRET`。
 7. 如果使用网页验证，配置 Turnstile 或 reCAPTCHA 的 site key 与 secret key。
-8. 设置 Telegram Webhook。
-
-不使用 secret token 时：
-
-```bash
-curl "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook?url=<WORKER_URL>"
-```
-
-推荐配置 `TELEGRAM_WEBHOOK_SECRET`，并设置 Webhook secret token：
+8. 设置 Telegram Webhook，使用与 Worker 一致的密钥。
 
 ```bash
 curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
@@ -205,7 +202,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
 - 建议使用简单正则，避免复杂表达式
 
 ### 🛠 过滤设置
-- 控制转发、媒体、语音、贴纸、链接、频道、文本等类型
+- 控制转发总开关、个人/群组/频道转发、媒体、语音、贴纸、链接及纯文本
 - 可单独开启/关闭每种消息类型
 - 管理员不受过滤限制
 
@@ -228,7 +225,7 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
 2. Bot 发送欢迎语（可能是文字或媒体）。
 3. 如果启用网页验证，用户点击按钮完成 Turnstile 或 reCAPTCHA。
 4. 如果启用问答验证，用户继续回答问题。
-5. 验证通过后，用户消息会转发到管理员群中的个人 topic。
+5. 验证通过后，陌生用户进入审批队列。主管理员批准后，用户重新发送消息，Bot 才会创建或使用个人话题转发。待审批期间的消息不转发，也不会在批准后补发。
 6. 管理员在 topic 中回复，Bot 会把回复发送给该用户。
 7. 用户或管理员编辑消息时，Bot 会同步对应的编辑提示。
 8. **引用消息**：用户可以使用 `>`、`》` 或 `&gt;` 开头来引用之前的内容。
@@ -274,10 +271,27 @@ curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
 - 定期检查被屏蔽的用户列表（查看用户卡片上的屏蔽状态）
 - 对于重要用户，建议通过其他渠道保持联系
 
+## 白名单与审批
+
+主管理员在 **Bot 私聊**中管理准入。白名单按 Telegram 数字用户 ID 生效，可以提前添加用户。封禁和静音优先于白名单与审批状态。已授权管理员保留直通权限。
+
+| 命令 | 用途 |
+| --- | --- |
+| `/whitelist [list [页码]]` | 查看白名单 |
+| `/whitelist add <用户 ID>` | 加入白名单，免验证和审批 |
+| `/whitelist remove <用户 ID>` | 移出白名单，恢复正常验证与审批流程 |
+| `/review [list [页码]]` | 查看待审批用户的 ID 和申请时的资料 |
+| `/review approve <用户 ID>` | 批准待审批用户并提示对方重发消息 |
+| `/review reject <用户 ID>` | 拒绝待审批用户 |
+| `/review revoke <用户 ID>` | 撤销已通过的人工审批 |
+| `/reset <用户 ID>` | 重置验证和审批，允许被拒绝的用户重新申请 |
+
+升级前已验证的用户会在下一次发消息时进入审批队列，已有个人话题保留。网页验证启用时，缺少 Worker URL 或任一验证码密钥会暂停验证。关闭全部验证时，陌生用户仍须人工审批。
+
 ## 安全建议
 
 ### 🔐 认证与授权
-- 推荐配置 `TELEGRAM_WEBHOOK_SECRET`；未配置时会保持兼容模式，不强制校验 Telegram Webhook secret。
+- 升级前确认 Worker 的 `TELEGRAM_WEBHOOK_SECRET` 与 Telegram 当前 Webhook 配置一致，否则更新请求会返回 HTTP 403。
 - `ADMIN_IDS` 和协管列表会按逗号拆分后精确匹配，避免子串误判。
 - 请妥善保护 `BOT_TOKEN`、验证码 secret、D1 数据库和 Cloudflare 账号权限。
 

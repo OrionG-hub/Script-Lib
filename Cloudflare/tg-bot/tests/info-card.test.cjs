@@ -50,6 +50,7 @@ async function fixture(t, options = {}) {
     };
     function instance() {
         const context = vm.createContext({ fetch, setTimeout, clearTimeout, AbortController, TypeError, Request, Response, URL,
+            URLSearchParams, TextEncoder, Uint8Array, crypto: globalThis.crypto,
             Date: class extends Date { static now() { return options.now ? options.now() : Date.now(); } },
             console: { log() {}, warn() {}, error() {} } });
         vm.runInContext(source + exportsSource, context, { filename: join(__dirname, '../worker.js') });
@@ -58,8 +59,8 @@ async function fixture(t, options = {}) {
     const bot = instance();
     await bot.migrateDb(env);
     const info = { name: 'Alice', username: 'alice', ...options.info };
-    db.prepare("INSERT INTO users (user_id, topic_id, user_state, user_info_json) VALUES ('42', ?, 'verified', ?)")
-        .run(options.topic === undefined ? '7' : options.topic, JSON.stringify(info));
+    db.prepare("INSERT INTO users (user_id, topic_id, user_state, user_info_json, admission_state) VALUES ('42', ?, 'verified', ?, ?)")
+        .run(options.topic === undefined ? '7' : options.topic, JSON.stringify(info), options.legacy ? 'none' : 'approved');
     const cardSends = () => calls.filter(c => ['sendPhoto', 'sendMessage'].includes(c.method)
         && (c.body.caption || c.body.text || '').includes('用户身份卡片'));
     return { bot, env, db, calls, queries, cardSends, instance };
@@ -366,7 +367,7 @@ test('known missing text card can be replaced with a photo card', async t => {
     assert.equal(f.cardSends().length, 1);
 });
 
-test('integration: warm default-config messages use six D1 statements and retain timestamp edits', async t => {
+test('integration: warm default-config messages add two rate-limit statements and retain timestamp edits', async t => {
     const f = await fixture(t, { info: { card_msg_id: 80, card_type: 'text', join_date: 1000 } });
     const update = n => ({ update_id: n, message: {
         message_id: n, date: 1000 + n, chat: { id: 42, type: 'private' }, from: profile, text: 'hello'
@@ -375,10 +376,303 @@ test('integration: warm default-config messages use six D1 statements and retain
     const previousText = f.calls.find(c => c.method === 'editMessageText').body.text;
     f.queries.length = 0; f.calls.length = 0;
     await f.bot.handleUpdate(update(2), f.env, {});
-    assert.equal(f.queries.length, 6);
+    assert.equal(f.queries.length, 8);
     assert.equal(configReads(f), 0);
     assert.deepEqual(f.calls.map(c => c.method), ['editMessageText', 'copyMessage']);
     assert.notEqual(f.calls[0].body.text, previousText);
     assert.equal(f.calls[0].body.message_id, 80);
     assert.equal(f.cardSends().length, 0);
+});
+
+function privateUpdate(updateId, message, type = 'message') {
+    return { update_id: updateId, [type]: {
+        message_id: updateId, date: 1000, chat: { id: 42, type: 'private' }, from: profile, ...message
+    } };
+}
+
+test('integration: link, media and forward policies apply independently', async t => {
+    const f = await fixture(t);
+    await f.bot.setCfg('enable_link_forwarding', 'false', f.env);
+    await f.bot.handleUpdate(privateUpdate(1, {
+        photo: [{ file_id: 'photo' }], caption: 'https://example.invalid',
+        caption_entities: [{ type: 'url', offset: 0, length: 23 }]
+    }), f.env, {});
+    await f.bot.setCfg('enable_forward_forwarding', 'false', f.env);
+    await f.bot.handleUpdate(privateUpdate(2, {
+        text: 'forwarded channel post', forward_origin: { type: 'channel' }
+    }), f.env, {});
+    await f.bot.setCfg('enable_forward_forwarding', 'true', f.env);
+    await f.bot.setCfg('enable_group_forwarding', 'false', f.env);
+    await f.bot.handleUpdate(privateUpdate(3, {
+        text: 'forwarded group post', forward_origin: { type: 'chat', sender_chat: { type: 'supergroup' } }
+    }), f.env, {});
+    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 0);
+});
+
+test('integration: edits reach the forum only for relayed messages that still pass moderation', async t => {
+    let now = 100_000;
+    const f = await fixture(t, { now: () => now, info: { card_msg_id: 80, card_type: 'text', join_date: 1000 } });
+    await f.bot.setCfg('block_keywords', '["promotion"]', f.env);
+    await f.bot.handleUpdate(privateUpdate(1, { text: 'hello' }), f.env, {});
+    f.calls.length = 0;
+    const edit = (n, text, messageId = 1) => f.bot.handleUpdate(
+        privateUpdate(n, { message_id: messageId, text }, 'edited_message'), f.env, {}
+    );
+    await edit(2, 'promotion');
+    await edit(3, 'unmapped', 200);
+    await f.bot.updUser('42', { is_muted: true }, f.env);
+    await edit(4, 'muted');
+    await f.bot.updUser('42', { is_muted: false, is_blocked: true }, f.env);
+    await edit(5, 'blocked');
+    await f.bot.updUser('42', { is_blocked: false, user_state: 'new' }, f.env);
+    await edit(6, 'unverified');
+    await f.bot.updUser('42', { user_state: 'verified' }, f.env);
+    now += 2000;
+    await edit(7, 'allowed edit');
+    const notices = f.calls.filter(c => c.method === 'sendMessage' && c.body.chat_id === '-100');
+    assert.equal(notices.length, 1);
+    assert.match(notices[0].body.text, /hello.*allowed edit/s);
+    assert.equal(f.db.prepare('SELECT text FROM messages WHERE message_id = ?').get('1').text, 'allowed edit');
+});
+
+test('concurrent keyword violations both count toward the automatic ban', async t => {
+    const f = await fixture(t);
+    await f.bot.setCfg('block_keywords', '["promotion"]', f.env);
+    await f.bot.setCfg('block_threshold', '2', f.env);
+    await Promise.all([
+        f.bot.handleUpdate(privateUpdate(1, { text: 'promotion' }), f.env, {}),
+        f.instance().handleUpdate(privateUpdate(2, { text: 'promotion' }), f.env, {})
+    ]);
+    const user = await f.bot.getUser('42', f.env);
+    assert.equal(user.block_count, 2);
+    assert.equal(user.is_blocked, true);
+});
+
+test('primary admin can reset verification while preserving the topic and ban', async t => {
+    const f = await fixture(t, { info: { verify_nonce: 'old', verify_nonce_ts: 1 } });
+    await f.bot.updUser('42', { is_blocked: true }, f.env);
+    await f.bot.handleUpdate(privateUpdate(1, { text: '/reset 42' }), f.env, {});
+    assert.equal((await f.bot.getUser('42', f.env)).user_state, 'verified');
+    await f.bot.handleUpdate(privateUpdate(2, {
+        text: '/reset 42', chat: { id: 99, type: 'private' }, from: { id: 99 }
+    }), f.env, {});
+    const user = await f.bot.getUser('42', f.env);
+    assert.equal(user.user_state, 'new');
+    assert.equal(user.user_info.verify_nonce, undefined);
+    assert.equal(user.topic_id, '7');
+    assert.equal(user.is_blocked, true);
+});
+
+test('private message bursts are limited across Worker instances', async t => {
+    let now = 100_000;
+    const f = await fixture(t, { now: () => now, info: { card_msg_id: 80, card_type: 'text', join_date: 1000 } });
+    const second = f.instance();
+    for (let i = 1; i <= 7; i++) {
+        await (i % 2 ? f.bot : second).handleUpdate(privateUpdate(i, { text: 'normal message' }), f.env, {});
+    }
+    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 6);
+    now += 2000;
+    await second.handleUpdate(privateUpdate(8, { text: 'normal message' }), f.env, {});
+    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 7);
+});
+
+test('over-limit messages from one sender do not exhaust the shared private limit', async t => {
+    const f = await fixture(t, { now: () => 100_000 });
+    for (let i = 1; i <= 251; i++) {
+        await f.bot.handleUpdate(privateUpdate(i, { text: 'normal message' }), f.env, {});
+    }
+    await f.instance().handleUpdate(privateUpdate(252, {
+        text: '/start', chat: { id: 43, type: 'private' }, from: { id: 43, first_name: 'Bob' }
+    }), f.env, {});
+    assert(f.calls.some(c => c.method === 'sendMessage' && c.body.chat_id === '43'));
+});
+
+function signedInitData(userId, now) {
+    const { createHmac } = require('node:crypto');
+    const data = new URLSearchParams({ auth_date: String(now / 1000), user: JSON.stringify({ id: userId }) });
+    const secret = createHmac('sha256', 'WebAppData').update('test').digest();
+    data.set('hash', createHmac('sha256', secret).update([...data].map(([key, value]) => `${key}=${value}`).join('\n')).digest('hex'));
+    return data.toString();
+}
+
+test('integration: verification rate limits count an IP once per request and separately limit signed accounts', async t => {
+    const now = 120_000;
+    const f = await fixture(t, { now: () => now });
+    const submit = (bot, ip, initData = '') => bot.worker.fetch(new Request('https://test.invalid/submit_token', {
+        method: 'POST', headers: { 'CF-Connecting-IP': ip },
+        body: JSON.stringify({ initData })
+    }), f.env, {});
+    const signed = userId => signedInitData(userId, now);
+    const second = f.instance();
+    for (let id = 1; id <= 30; id++) {
+        assert.equal((await submit(f.bot, '192.0.2.1', signed(id))).status, 400);
+    }
+    assert.equal((await submit(second, '192.0.2.1')).status, 429);
+    for (let attempt = 1; attempt <= 10; attempt++) {
+        assert.equal((await submit(second, '192.0.2.2', signed(42))).status, 400);
+    }
+    assert.equal((await submit(f.bot, '192.0.2.3', signed(42))).status, 429);
+    assert.equal((await submit(f.bot, '192.0.2.3', signed(43))).status, 400);
+});
+
+test('integration: a reset during token validation invalidates the old challenge', async t => {
+    const validating = gate();
+    const resume = gate();
+    const now = 120_000;
+    const f = await fixture(t, {
+        now: () => now,
+        info: { verify_nonce: 'challenge', verify_nonce_ts: now },
+        async respond(call) {
+            if (call.method !== 'siteverify') return;
+            validating.open();
+            await resume.promise;
+            return { json: async () => ({ success: true }) };
+        }
+    });
+    await f.bot.updUser('42', { user_state: 'pending_turnstile' }, f.env);
+    const submit = f.bot.worker.fetch(new Request('https://test.invalid/submit_token', {
+        method: 'POST',
+        body: JSON.stringify({ initData: signedInitData(42, now), nonce: 'challenge', token: 'test-token' })
+    }), f.env, {});
+    await Promise.race([validating.promise, submit.then(() => assert.fail('validation was not reached'))]);
+    try {
+        await f.instance().handleUpdate(privateUpdate(1, {
+            text: '/reset 42', chat: { id: 99, type: 'private' }, from: { id: 99 }
+        }), f.env, {});
+    } finally {
+        resume.open();
+    }
+    assert.equal((await submit).status, 400);
+    assert.equal((await f.bot.getUser('42', f.env)).user_state, 'new');
+});
+
+test('integration: a valid web challenge advances to the configured question exactly once', async t => {
+    const now = 120_000;
+    const f = await fixture(t, {
+        legacy: true,
+        now: () => now,
+        info: { verify_nonce: 'challenge', verify_nonce_ts: now },
+        respond: call => call.method === 'siteverify' ? { json: async () => ({ success: true }) } : undefined
+    });
+    await f.bot.updUser('42', { user_state: 'pending_turnstile' }, f.env);
+    const submit = () => f.bot.worker.fetch(new Request('https://test.invalid/submit_token', {
+        method: 'POST',
+        body: JSON.stringify({ initData: signedInitData(42, now), nonce: 'challenge', token: 'test-token' })
+    }), f.env, {});
+    const responses = await Promise.all([submit(), submit()]);
+    assert.deepEqual(responses.map(response => response.status).sort(), [200, 400]);
+    assert.equal((await f.bot.getUser('42', f.env)).user_state, 'pending_verification');
+    assert.equal(f.calls.filter(call => call.method === 'sendMessage' && call.body.chat_id === '42').length, 1);
+    await f.bot.handleUpdate(privateUpdate(1, { text: '3' }), f.env, {});
+    const user = await f.bot.getUser('42', f.env);
+    assert.equal(user.user_state, 'verified');
+    assert.equal(user.admission_state, 'pending');
+});
+
+function adminUpdate(n, text, admin = 99) {
+    return privateUpdate(n, { text, chat: { id: admin, type: 'private' }, from: { id: admin } });
+}
+
+test('integration: a verified stranger waits for a primary admin before any topic is created', async t => {
+    const f = await fixture(t, { topic: null, legacy: true });
+    await f.bot.handleUpdate(privateUpdate(1, { text: 'first message' }), f.env, {});
+    assert(!f.calls.some(c => ['createForumTopic', 'copyMessage'].includes(c.method)));
+    await f.instance().handleUpdate(adminUpdate(2, '/review'), f.env, {});
+    assert(f.calls.some(c => c.method === 'sendMessage' && c.body.chat_id === '99' && /42.*Alice/s.test(c.body.text)));
+    await f.bot.setCfg('authorized_admins', '["98"]', f.env);
+    await f.bot.handleUpdate(adminUpdate(3, '/review approve 42', 98), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(4, { text: 'still waiting' }), f.env, {});
+    assert(!f.calls.some(c => c.method === 'copyMessage'));
+    await f.instance().handleUpdate(adminUpdate(5, '/review approve 42'), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(6, { text: 'now allowed' }), f.env, {});
+    assert.deepEqual(f.calls.filter(c => c.method === 'copyMessage').map(c => c.body.message_id), [6]);
+});
+
+test('integration: whitelist skips both gates while bans and revocation still apply', async t => {
+    const f = await fixture(t, { legacy: true });
+    await f.bot.updUser('42', { user_state: 'new' }, f.env);
+    await f.bot.handleUpdate(adminUpdate(1, '/whitelist add 42'), f.env, {});
+    await f.instance().handleUpdate(privateUpdate(2, { text: 'allowlisted' }), f.env, {});
+    await f.bot.updUser('42', { is_blocked: true }, f.env);
+    await f.bot.handleUpdate(privateUpdate(3, { text: 'banned' }), f.env, {});
+    await f.bot.updUser('42', { is_blocked: false }, f.env);
+    await f.bot.handleUpdate(adminUpdate(4, '/whitelist remove 42'), f.env, {});
+    await f.instance().handleUpdate(privateUpdate(5, { text: 'removed' }), f.env, {});
+    assert.deepEqual(f.calls.filter(c => c.method === 'copyMessage').map(c => c.body.message_id), [2]);
+    assert.equal((await f.bot.getUser('42', f.env)).user_state, 'new');
+});
+
+test('integration: question success queues the user and rejection requires a reset to reapply', async t => {
+    const f = await fixture(t, { legacy: true, now: () => 100_000 });
+    await f.bot.setCfg('enable_verify', 'false', f.env);
+    await f.bot.handleUpdate(adminUpdate(1, '/reset 42'), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(2, { text: '/start' }), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(3, { text: '3' }), f.env, {});
+    await f.bot.handleUpdate(adminUpdate(4, '/review reject 42'), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(5, { text: '/start' }), f.env, {});
+    await f.bot.handleUpdate(adminUpdate(6, '/review approve 42'), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(7, { text: 'still rejected' }), f.env, {});
+    assert(!f.calls.some(c => c.method === 'copyMessage'));
+    assert(!f.calls.some(c => c.body.chat_id === '-100'));
+    await f.bot.handleUpdate(adminUpdate(8, '/reset 42'), f.env, {});
+    assert.equal((await f.bot.getUser('42', f.env)).user_state, 'new');
+});
+
+test('a legacy topic and message mapping do not grant access while approval is pending', async t => {
+    const f = await fixture(t, { legacy: true });
+    f.db.prepare("INSERT INTO messages (user_id, message_id, topic_message_id) VALUES ('42', '1', '500')").run();
+    await f.bot.handleUpdate(privateUpdate(10, { text: '/start' }), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(11, { message_id: 1, text: 'old edit' }, 'edited_message'), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(12, { text: '/del', reply_to_message: { message_id: 1 } }), f.env, {});
+    assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'pending');
+    assert(!f.calls.some(c => c.body.chat_id === '-100'));
+});
+
+test('an enabled but unconfigured web check does not fall back to question-only approval', async t => {
+    const f = await fixture(t, { legacy: true, now: () => 100_000 });
+    await f.bot.handleUpdate(adminUpdate(1, '/reset 42'), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(2, { text: '/start' }), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(3, { text: '3' }), f.env, {});
+    const user = await f.bot.getUser('42', f.env);
+    assert.equal(user.user_state, 'new');
+    assert.equal(user.admission_state, 'none');
+    assert(f.calls.some(c => c.method === 'sendMessage' && /网页验证暂时不可用/.test(c.body.text)));
+});
+
+test('integration: webhook without a configured secret cannot mutate the whitelist', async t => {
+    const f = await fixture(t, { legacy: true });
+    delete f.env.TELEGRAM_WEBHOOK_SECRET;
+    const pending = [];
+    const response = await f.bot.worker.fetch(new Request('https://test.invalid/', {
+        method: 'POST', body: JSON.stringify(adminUpdate(1, '/whitelist add 42'))
+    }), f.env, { waitUntil: p => pending.push(p) });
+    await Promise.all(pending);
+    assert.equal(response.status, 403);
+    assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'none');
+});
+
+test('integration: an old /start cannot invalidate completed verification', async t => {
+    const sendingWelcome = gate();
+    const resume = gate();
+    let welcomeCount = 0;
+    const f = await fixture(t, { legacy: true, respond: async call => {
+        if (call.body.text?.startsWith('欢迎') && ++welcomeCount === 1) {
+            sendingWelcome.open();
+            await resume.promise;
+        }
+    } });
+    await f.bot.setCfg('enable_verify', 'false', f.env);
+    await f.bot.handleUpdate(adminUpdate(1, '/reset 42'), f.env, {});
+    const first = f.bot.handleUpdate(privateUpdate(2, { text: '/start' }), f.env, {});
+    await Promise.race([sendingWelcome.promise, first.then(() => assert.fail('welcome was not sent'))]);
+    try {
+        await f.instance().handleUpdate(privateUpdate(3, { text: '/start' }), f.env, {});
+        await f.bot.handleUpdate(privateUpdate(4, { text: '3' }), f.env, {});
+    } finally {
+        resume.open();
+    }
+    await first;
+    const user = await f.bot.getUser('42', f.env);
+    assert.equal(user.admission_state, 'pending');
+    assert.equal(user.user_state, 'verified');
 });
