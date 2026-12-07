@@ -1,10 +1,12 @@
-# Gitea Raw Bot
+# shlink
 
-Cloudflare Worker：代理 Gitea Raw 文件，Telegram 私聊发送文件链接后，通过 Shlink 返回短链，并引用原消息回复。无需 D1、KV 或 R2。
+Cloudflare Worker 代理 Gitea Raw 文件。通过 Telegram 私聊发送普通网址或 Gitea 文件链接，Bot 使用 Shlink 生成短链并引用原消息回复。无需 D1、KV 或 R2。
 
 ## 使用方式
 
-发送以下任一链接给 Bot，每条消息一个链接：
+每条消息发送一个完整的 HTTP 或 HTTPS 链接。普通网址保留原查询参数和片段。可发送 `/short 名称 链接` 创建自定义短链。直接发送网址时，Bot 会列出为该网址创建的所有自定义短链，每行一条。没有自定义短链时，复用已有自动短链或由 Shlink 分配短码。
+
+配置的 Gitea 和 Raw 代理站点支持以下文件链接：
 
 ```text
 https://git.example.com/owner/repository/src/branch/main/config.yaml
@@ -39,14 +41,14 @@ Gitea 原链接与对应的 Cloudflare Raw 代理链接会使用相同目标，�
 
    | 配置 | 值 |
    | --- | --- |
-   | 项目根目录 / Root directory | `Cloudflare/gitea-raw-bot` |
-   | Worker 名称 | `gitea-raw-bot`，与 `wrangler.toml` 一致 |
+   | 项目根目录 / Root directory | `Cloudflare/shlink` |
+   | Worker 名称 | `shlink`，与 `wrangler.toml` 一致 |
    | 构建命令 | 留空；依赖由平台安装 |
    | 部署命令 | `npm run deploy` |
    | Node.js | 22.13 或更高，推荐 22 LTS |
 
 4. 首次部署后，在 **Worker 运行时设置 → Variables and Secrets** 配置下表内容。构建环境变量不能代替 Worker 运行时变量。
-5. 绑定自定义域名（可选），将 `RAW_BASE_URL` 设置为最终访问域名；也可使用 `https://gitea-raw-bot.<账号>.workers.dev`。
+5. 绑定自定义域名（可选），将 `RAW_BASE_URL` 设置为最终访问域名；也可使用 `https://shlink.<账号>.workers.dev`。
 6. 保存配置并重新部署，注册 Telegram Webhook。之后向连接的生产分支提交代码即可自动部署。
 
 `keep_vars = true` 保留 Dashboard 设置的普通变量；Secret 由 Cloudflare 独立保存。配置文件不包含真实域名、账号或凭据。
@@ -103,7 +105,7 @@ PY
 
 两个 `read` 提示处依次粘贴 Bot Token 和 Webhook secret 并回车；输入不回显。只需首次部署、修改域名或更换 secret 后重新注册。生产 Worker 与预览 Worker 应使用不同 Bot，避免覆盖同一个 Webhook。
 
-访问根路径返回 `Gitea Raw Bot OK` 仅代表 Worker 可达。再用白名单账号私聊 Bot，发送 `/start` 和一个文件地址完成真实联调。
+访问根路径返回 `shlink OK` 可确认 Worker 可达。再用白名单账号私聊 Bot，发送 `/start` 和一个文件地址完成真实联调。
 
 ## 私库访问：沿用 Raw TOKEN
 
@@ -133,7 +135,7 @@ PY
 ## 本地开发与验证
 
 ```bash
-cd Cloudflare/gitea-raw-bot
+cd Cloudflare/shlink
 npm ci
 cp .dev.vars.example .dev.vars
 # 编辑 .dev.vars 后启动

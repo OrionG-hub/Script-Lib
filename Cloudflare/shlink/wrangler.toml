@@ -1,5 +1,5 @@
 
-name = "gitea-raw"
+name = "shlink"
 main = "src/index.js"
 compatibility_date = "2026-11-04"
 # Preserve variables configured in the Cloudflare dashboard on Git deployments.

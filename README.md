@@ -9,7 +9,7 @@
 ```text
 .
 ├── Cloudflare/
-│   ├── gitea-raw-bot/
+│   ├── shlink/
 │   │   ├── README.md
 │   │   └── src/
 │   ├── lskypro-bot/
@@ -45,7 +45,7 @@
 | `Telebox/telebox-docker.sh` | TeleBox Docker Compose 菜单式管理脚本，支持安装、卸载、启停、重装、日志、备份、恢复 | Linux + Docker |
 | `Cloudflare/tg-bot/worker.js` | Telegram 双向客服 Bot 的 Cloudflare Worker 代码，使用 D1 存储配置、用户和消息状态 | Cloudflare Workers |
 | `Cloudflare/lskypro-bot/lskypro-telegram-worker.js` | Telegram 图片上传 Bot 的 Cloudflare Worker 代码，把图片上传到 Lsky Pro 并返回 Markdown 链接 | Cloudflare Workers |
-| `Cloudflare/gitea-raw-bot/src/index.js` | Gitea Raw 代理与 Telegram 链接转换，通过 Shlink 返回短链 | Cloudflare Workers |
+| `Cloudflare/shlink/src/index.js` | Telegram 短链 Bot 与 Gitea Raw 代理 | Cloudflare Workers |
 | `module/surge/testflight/` | TestFlight 无 BoxJS 地区及通用应用测试模块，含配套本地脚本 | Surge |
 | `shortcuts/testflight/` | 选择并复制账号后打开 TestFlight，辅助手动登录 | iOS 快捷指令 |
 
@@ -53,7 +53,7 @@
 
 - `Homebrew/README.md`
 - `Telebox/README.md`
-- `Cloudflare/gitea-raw-bot/README.md`
+- `Cloudflare/shlink/README.md`
 - `Cloudflare/tg-bot/README.md`
 - `Cloudflare/lskypro-bot/README.md`
 - `module/surge/testflight/README.md`

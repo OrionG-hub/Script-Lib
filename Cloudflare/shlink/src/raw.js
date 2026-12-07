@@ -33,7 +33,7 @@ export async function raw(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     if (!['GET', 'HEAD'].includes(request.method)) return reply('Method Not Allowed', 405);
     const url = new URL(request.url);
-    if (url.pathname === '/') return reply('Gitea Raw Bot OK\n/{repository}/{path}?ref={branch}');
+    if (url.pathname === '/') return reply('shlink OK\n/{repository}/{path}?ref={branch}');
     const [repo, ...files] = segments(url.pathname);
     if (!files.length) throw new HttpError('Expected /{repository}/{path}');
     const cfg = config(env);

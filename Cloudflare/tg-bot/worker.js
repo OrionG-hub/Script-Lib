@@ -21,6 +21,12 @@ const DEFAULTS = {
     captcha_mode: "turnstile",
     verif_q: "1+1=?\n提示：答案在简介中。",
     verif_a: "3",
+    qa_mode: "custom",
+    qa_max_ops: "2",
+    verify_ip_per_minute: "30",
+    verify_user_per_minute: "10",
+    verify_start_per_minute: "5",
+    verify_answer_per_minute: "10",
 
     // 风控设置
     block_threshold: "5",
@@ -44,10 +50,16 @@ const MSG_TYPES = [
     { check: m => m.photo || m.video || m.document, key: 'enable_image_forwarding', name: "媒体文件" }
 ];
 
-const PRIVATE_USER_RATE = { window: 2000, max: 6 };
-const PRIVATE_GLOBAL_RATE = { window: 10000, max: 250 };
-const VERIFY_IP_RATE = { window: 60000, max: 30 };
-const VERIFY_USER_RATE = { window: 60000, max: 10 };
+const VERIFY_RATE_SETTINGS = {
+    verify_ip_per_minute: "网页验证 IP",
+    verify_user_per_minute: "网页验证账号",
+    verify_start_per_minute: "发起验证",
+    verify_answer_per_minute: "答题提交"
+};
+const VERIFY_WINDOW_MS = 60000;
+const QA_TTL_MS = 120000;
+const QA_LOCK_MS = 120000;
+const QA_WRONG_LIMIT = 3;
 const RATE_LIMIT_RETENTION_MS = 10 * 60 * 1000;
 const REGEX_MAX_PATTERN_LEN = 256;
 const REGEX_MAX_TEXT_LEN = 512;
@@ -130,9 +142,9 @@ const sql = async (env, query, args = [], type = 'run') => {
 // 获取配置项：优先命中内存缓存以提升响应速度
 async function getCfg(key, env) {
     // 管理员输入状态跨请求、跨实例变化，按主键实时读取，不缓存缺失状态。
-    if (key.startsWith('admin_state:')) {
+    if (key.startsWith('admin_state:') || Object.hasOwn(VERIFY_RATE_SETTINGS, key) || key === 'qa_mode' || key === 'qa_max_ops') {
         const row = await sql(env, "SELECT value FROM config WHERE key=?", key, 'first');
-        return row?.value ?? "";
+        return row?.value ?? env[key.toUpperCase()] ?? DEFAULTS[key] ?? "";
     }
     while (!CACHE.ts || Date.now() - CACHE.ts >= CACHE.ttl) {
         const version = CACHE.configVersion;
@@ -241,6 +253,9 @@ async function migrateDb(env) {
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, user_state TEXT DEFAULT 'new', is_blocked INTEGER DEFAULT 0, is_muted INTEGER DEFAULT 0, block_count INTEGER DEFAULT 0, first_message_sent INTEGER DEFAULT 0, topic_id TEXT, topic_creating INTEGER DEFAULT 0, topic_lock_at INTEGER, card_creating INTEGER DEFAULT 0, card_lock_at INTEGER, user_info_json TEXT, updated_at INTEGER)`),
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS messages (user_id TEXT, message_id TEXT, text TEXT, date INTEGER, topic_message_id TEXT, PRIMARY KEY (user_id, message_id))`),
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS processed_updates (update_id TEXT PRIMARY KEY, processed_at INTEGER NOT NULL)`),
+        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS qa_history (
+            user_id TEXT NOT NULL, expression TEXT NOT NULL, PRIMARY KEY (user_id, expression)
+        )`),
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS rate_limits (bucket_key TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, count INTEGER NOT NULL, limited INTEGER NOT NULL DEFAULT 0)`)
     ]);
     await ensureColumn(env, "users", "is_muted", "INTEGER DEFAULT 0");
@@ -249,6 +264,10 @@ async function migrateDb(env) {
     await ensureColumn(env, "users", "card_creating", "INTEGER DEFAULT 0");
     await ensureColumn(env, "users", "card_lock_at", "INTEGER");
     await ensureColumn(env, "users", "updated_at", "INTEGER");
+    await ensureColumn(env, "users", "qa_question", "TEXT");
+    await ensureColumn(env, "users", "qa_wrong_at", "TEXT");
+    await ensureColumn(env, "users", "qa_locked_until", "INTEGER NOT NULL DEFAULT 0");
+    await safeDbRun(env, "CREATE INDEX IF NOT EXISTS idx_users_qa_locked_until ON users(qa_locked_until)");
     await ensureColumn(env, "users", "admission_state", "TEXT NOT NULL DEFAULT 'none'");
     await ensureColumn(env, "users", "admission_profile", "TEXT");
     await ensureColumn(env, "users", "admission_requested_at", "INTEGER");
@@ -302,15 +321,25 @@ async function getContactPolicy(env) {
     };
 }
 
+function boundedSetting(value, fallback, max) {
+    const n = Number(value);
+    return Number.isInteger(n) && n >= 1 && n <= max ? n : Number(fallback);
+}
+
+async function verificationRate(key, env) {
+    return { window: VERIFY_WINDOW_MS, max: boundedSetting(await getCfg(key, env), DEFAULTS[key], 600) };
+}
+
 async function withinRateLimit(env, key, { window, max }) {
     const bucket = Math.floor(Date.now() / window);
     const row = await env.TG_BOT_DB.prepare(`
         INSERT INTO rate_limits (bucket_key, expires_at, count) VALUES (?, ?, 1)
         ON CONFLICT(bucket_key) DO UPDATE SET
-            count = MIN(count + 1, ?), limited = CASE WHEN count >= ? THEN 1 ELSE 0 END
-        WHERE rate_limits.limited = 0
+            count = CASE WHEN count < ? THEN count + 1 ELSE count END,
+            limited = CASE WHEN count >= ? THEN 1 ELSE 0 END
+        WHERE rate_limits.limited = 0 OR count < ?
         RETURNING limited
-    `).bind(`${key}:${bucket}`, (bucket + 1) * window, max, max).first();
+    `).bind(`${key}:${bucket}`, (bucket + 1) * window, max, max, max).first();
     return row?.limited === 0;
 }
 
@@ -418,11 +447,7 @@ async function handleUpdate(update, env, ctx) {
         const id = msg.chat.id.toString();
         const trusted = await isAuthAdmin(id, env);
         const policy = trusted ? { admission: false, rateLimits: false } : await getContactPolicy(env);
-        if (policy.rateLimits) {
-            if (!(await withinRateLimit(env, `private:user:${id}`, PRIVATE_USER_RATE))) return;
-            if (!(await withinRateLimit(env, "private:global", PRIVATE_GLOBAL_RATE))) return;
-        }
-        const access = { trusted, approvalRequired: policy.admission };
+        const access = { trusted, approvalRequired: policy.admission, rateLimits: policy.rateLimits };
         return update.edited_message ? handleEdit(msg, env, access) : handlePrivate(msg, env, ctx, access);
     }
 
@@ -819,7 +844,7 @@ async function requestAdmission(id, profile, env) {
 }
 
 // 私聊消息处理总线 (用户侧逻辑入口)
-async function handlePrivate(msg, env, ctx, { trusted, approvalRequired }) {
+async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLimits }) {
     const id = msg.chat.id.toString();
     const text = msg.text || "";
     const isAdm = await isPrimaryAdmin(id, env);
@@ -834,7 +859,7 @@ async function handlePrivate(msg, env, ctx, { trusted, approvalRequired }) {
             chat_id: id, text: "用法：<code>/reset &lt;用户 ID&gt;</code>", parse_mode: "HTML"
         });
         const result = await env.TG_BOT_DB.prepare(`
-            UPDATE users SET user_state='new',
+            UPDATE users SET user_state='new', qa_question=NULL,
                 admission_state=CASE WHEN admission_state='allowlisted' THEN 'allowlisted' ELSE 'none' END,
                 admission_profile=NULL, admission_requested_at=NULL,
                 user_info_json=json_remove(COALESCE(user_info_json, '{}'), '$.verify_nonce', '$.verify_nonce_ts')
@@ -877,8 +902,15 @@ async function handlePrivate(msg, env, ctx, { trusted, approvalRequired }) {
             await updUser(id, { user_state: 'verified' }, env);
             if (approvalRequired) return requestAdmission(id, msg.from, env);
         } else {
-            if (text === "/start") return sendStart(id, msg, env, approvalRequired);
-            if (u.user_state === 'pending_verification' && isQAOn) return verifyAnswer(id, text, msg.from, env);
+            if (text === "/start" || (u.user_state === 'pending_verification' && isQAOn && text)) {
+                if (Number(u.qa_locked_until) > Date.now()) return sendVerificationLock(id, u.qa_locked_until, env);
+                if (text === "/start") {
+                    if (rateLimits && !(await withinRateLimit(env, `verify:start:${id}`, await verificationRate('verify_start_per_minute', env)))) return;
+                    if (u.user_state === 'pending_verification' && isQAOn) return offerQuestion(id, u.qa_question, env);
+                    return sendStart(id, msg, env, approvalRequired);
+                }
+                return verifyAnswer(id, msg, u, env, rateLimits);
+            }
             const now = Date.now();
             if (now - (CACHE.warn_cd[id] || 0) < 3000) return;
             CACHE.warn_cd[id] = now;
@@ -951,11 +983,12 @@ async function sendStart(id, msg, env, approvalRequired) {
     if (isCaptchaOn) {
         const nonce = genNonce();
         const result = await env.TG_BOT_DB.prepare(`
-            UPDATE users SET user_state='pending_turnstile',
+            UPDATE users SET user_state='pending_turnstile', qa_question=NULL,
                 user_info_json=json_set(COALESCE(user_info_json, '{}'), '$.verify_nonce', ?, '$.verify_nonce_ts', ?)
             WHERE user_id=? AND user_state<>'verified' AND (?=0 OR admission_state='none')
+                AND (user_state<>'pending_verification' OR ?=0) AND COALESCE(qa_locked_until, 0)<=?
                 AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
-        `).bind(nonce, Date.now(), id, Number(approvalRequired)).run();
+        `).bind(nonce, Date.now(), id, Number(approvalRequired), Number(isQAOn), Date.now()).run();
         if (!result.meta.changes) return;
         return api(env.BOT_TOKEN, "sendMessage", {
             chat_id: id,
@@ -965,16 +998,13 @@ async function sendStart(id, msg, env, approvalRequired) {
         });
     } else if (isQAOn) {
         const result = await env.TG_BOT_DB.prepare(`
-            UPDATE users SET user_state='pending_verification'
-            WHERE user_id=? AND user_state<>'verified' AND (?=0 OR admission_state='none')
+            UPDATE users SET user_state='pending_verification', qa_question=NULL
+            WHERE user_id=? AND user_state NOT IN ('verified', 'pending_verification') AND (?=0 OR admission_state='none')
+                AND COALESCE(qa_locked_until, 0)<=?
                 AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
-        `).bind(id, Number(approvalRequired)).run();
+        `).bind(id, Number(approvalRequired), Date.now()).run();
         if (!result.meta.changes) return;
-        return api(env.BOT_TOKEN, "sendMessage", {
-            chat_id: id,
-            text: "❓ <b>安全提问</b>\n请回答：\n" + await getCfg('verif_q', env),
-            parse_mode: "HTML"
-        });
+        return offerQuestion(id, null, env);
     }
 }
 
@@ -1761,19 +1791,22 @@ async function handleTokenSubmit(req, env) {
     try {
         const { rateLimits } = await getContactPolicy(env);
         const ip = req.headers.get('CF-Connecting-IP');
-        if (rateLimits && ip && !(await withinRateLimit(env, `verify:ip:${ip}`, VERIFY_IP_RATE))) {
+        if (rateLimits && ip && !(await withinRateLimit(env, `verify:ip:${ip}`, await verificationRate('verify_ip_per_minute', env)))) {
             return new Response(JSON.stringify({ success: false }), { status: 429, headers: { 'Retry-After': '60' } });
         }
         const { token, userId, nonce, initData } = await req.json();
         const parsed = await verifyTelegramInitData(initData || "", env.BOT_TOKEN, 600);
         const verifiedUserId = parsed?.userId?.toString();
         if (!verifiedUserId) throw new Error("Invalid Telegram initData");
-        if (rateLimits && !(await withinRateLimit(env, `verify:user:${verifiedUserId}`, VERIFY_USER_RATE))) {
+        if (rateLimits && !(await withinRateLimit(env, `verify:user:${verifiedUserId}`, await verificationRate('verify_user_per_minute', env)))) {
             return new Response(JSON.stringify({ success: false }), { status: 429, headers: { 'Retry-After': '60' } });
         }
         if (userId && userId.toString() !== verifiedUserId) throw new Error("Invalid Telegram initData");
         const user = await getUser(verifiedUserId, env);
         const isAdmin = await isAuthAdmin(verifiedUserId, env);
+        if (Number(user.qa_locked_until) > Date.now()) return new Response(JSON.stringify({ success: false }), {
+            status: 429, headers: { 'Retry-After': String(Math.ceil((user.qa_locked_until - Date.now()) / 1000)) }
+        });
         if (user.is_blocked && !isAdmin) throw new Error("Blocked user");
         if (user.user_state !== 'pending_turnstile' || !nonce || user.user_info.verify_nonce !== nonce ||
             Date.now() - (user.user_info.verify_nonce_ts || 0) > 15 * 60 * 1000) {
@@ -1791,17 +1824,18 @@ async function handleTokenSubmit(req, env) {
 
         const needsAnswer = await getBool('enable_qa_verify', env);
         const accepted = await env.TG_BOT_DB.prepare(`
-            UPDATE users SET user_state=?,
+            UPDATE users SET user_state=?, qa_question=NULL,
                 user_info_json=json_remove(user_info_json, '$.verify_nonce', '$.verify_nonce_ts')
             WHERE user_id=? AND user_state='pending_turnstile' AND (COALESCE(is_blocked, 0)=0 OR ?=1)
+                AND COALESCE(qa_locked_until, 0)<=?
                 AND json_extract(user_info_json, '$.verify_nonce')=?
                 AND json_extract(user_info_json, '$.verify_nonce_ts')>=?
         `).bind(needsAnswer ? 'pending_verification' : 'verified', verifiedUserId, Number(isAdmin),
-            nonce, Date.now() - 15 * 60 * 1000).run();
+            Date.now(), nonce, Date.now() - 15 * 60 * 1000).run();
         if (!accepted.meta.changes) throw new Error("Verification challenge no longer active");
 
         if (needsAnswer) {
-            await api(env.BOT_TOKEN, "sendMessage", { chat_id: verifiedUserId, text: "✅ 验证通过！\n请回答：\n" + await getCfg('verif_q', env) });
+            await offerQuestion(verifiedUserId, null, env);
         } else {
             await finishVerification(verifiedUserId, parsed.user, env);
         }
@@ -1812,15 +1846,125 @@ async function handleTokenSubmit(req, env) {
     }
 }
 
-async function verifyAnswer(id, ans, profile, env) {
-    if (ans.trim() === (await getCfg('verif_a', env)).trim()) {
-        const result = await env.TG_BOT_DB.prepare(`
-            UPDATE users SET user_state='verified'
-            WHERE user_id=? AND user_state='pending_verification' AND COALESCE(is_blocked, 0)=0
-        `).bind(id).run();
-        if (!result.meta.changes) return;
-        return finishVerification(id, profile, env);
-    } else return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "❌ 错误" });
+function randomBelow(bound) {
+    const ceiling = 0x100000000 - 0x100000000 % bound;
+    const sample = new Uint32Array(1);
+    do { crypto.getRandomValues(sample); } while (sample[0] >= ceiling);
+    return sample[0] % bound;
+}
+
+function makeMathQuestion(maxOps) {
+    let answer = 1 + randomBelow(9);
+    let expression = String(answer);
+    const steps = 1 + randomBelow(maxOps);
+    for (let i = 0; i < steps; i++) {
+        const candidates = [];
+        for (let n = 1; n <= 9; n++) {
+            if (answer + n <= 20) candidates.push(["+", n, answer + n]);
+            if (answer >= n) candidates.push(["−", n, answer - n]);
+            if (answer * n <= 20) candidates.push(["×", n, answer * n]);
+            if (answer % n === 0) candidates.push(["÷", n, answer / n]);
+        }
+        const [operator, operand, result] = candidates[randomBelow(candidates.length)];
+        expression = `${i === 0 ? expression : `(${expression})`} ${operator} ${operand}`;
+        answer = result;
+    }
+    return { expression, answer };
+}
+
+async function newMathQuestion(id, maxOps, env) {
+    const choices = new Map(Array.from({ length: 64 }, () => {
+        const question = makeMathQuestion(maxOps);
+        return [question.expression, question];
+    }));
+    const saved = await env.TG_BOT_DB.prepare(`
+        INSERT OR IGNORE INTO qa_history (user_id, expression)
+        SELECT ?, candidate.value FROM json_each(?) AS candidate
+        WHERE NOT EXISTS (
+            SELECT 1 FROM qa_history WHERE user_id=? AND expression=candidate.value
+        )
+        LIMIT 1
+        RETURNING expression
+    `).bind(id, JSON.stringify([...choices.keys()]), id).first();
+    return saved ? choices.get(saved.expression) : null;
+}
+
+function sendVerificationLock(id, expiresAt, env) {
+    const cd = `qa:${id}`;
+    const now = Date.now();
+    if ((CACHE.warn_cd[cd] || 0) + 3000 > now) return;
+    CACHE.warn_cd[cd] = now;
+    return api(env.BOT_TOKEN, "sendMessage", { chat_id: id,
+        text: `验证暂时锁定，请在 ${Math.max(1, Math.ceil((expiresAt - now) / 1000))} 秒后重试。` });
+}
+
+async function offerQuestion(id, previousQuestion, env, wrong = false) {
+    const now = Date.now();
+    const current = safeParse(previousQuestion, null);
+    if (current?.expiresAt > now) {
+        if (!current.messageId) return;
+        return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "请回复当前验证题作答。" });
+    }
+    const pending = JSON.stringify({ expiresAt: now + QA_TTL_MS, ticket: crypto.randomUUID() });
+    const db = env.TG_BOT_DB;
+    const claimed = await db.prepare(`
+        UPDATE users SET qa_question=? WHERE user_id=? AND qa_question IS ?
+            AND user_state='pending_verification' AND COALESCE(qa_locked_until, 0)<=?
+            AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
+    `).bind(pending, id, previousQuestion ?? null, now).run();
+    if (!claimed.meta.changes) return;
+    try {
+        const math = (await getCfg('qa_mode', env)) === 'math';
+        const content = math
+            ? await newMathQuestion(id, boundedSetting(await getCfg('qa_max_ops', env), DEFAULTS.qa_max_ops, 4), env)
+            : { expression: await getCfg('verif_q', env), answer: (await getCfg('verif_a', env)).trim() };
+        if (!content) {
+            await db.prepare("UPDATE users SET qa_question=NULL WHERE user_id=? AND qa_question=?").bind(id, pending).run();
+            return api(env.BOT_TOKEN, "sendMessage", {
+                chat_id: id, text: "暂时无法生成新题，请稍后重试或联系管理员。"
+            });
+        }
+        const prompt = await api(env.BOT_TOKEN, "sendMessage", {
+            chat_id: id,
+            text: `${wrong ? (math ? "❌ 答案错误，请回答新题。" : "❌ 答案错误，请重新回答。") : "❓ 安全提问"}\n${content.expression}${math ? " = ?" : ""}`,
+            ...(math ? { reply_markup: { force_reply: true, input_field_placeholder: "请输入整数答案" } } :
+                { parse_mode: "HTML" })
+        }, 0, false);
+        if (!prompt?.message_id) throw new Error("Missing verification prompt message ID");
+        await db.prepare("UPDATE users SET qa_question=? WHERE user_id=? AND qa_question=?")
+            .bind(JSON.stringify({ ...content, math, expiresAt: Date.now() + QA_TTL_MS, messageId: prompt.message_id }),
+                id, pending).run();
+    } catch (error) {
+        await db.prepare("UPDATE users SET qa_question=NULL WHERE user_id=? AND qa_question=?").bind(id, pending).run();
+        throw error;
+    }
+}
+
+async function verifyAnswer(id, msg, user, env, rateLimits) {
+    const question = safeParse(user.qa_question, null);
+    const now = Date.now();
+    const replyId = msg.reply_to_message?.message_id;
+    if (replyId && replyId !== question?.messageId) return;
+    if (question?.math && !replyId && question.expiresAt > now) return;
+    if (rateLimits && !(await withinRateLimit(env, `verify:answer:${id}`, await verificationRate('verify_answer_per_minute', env)))) return;
+    if (!question || question.expiresAt <= now) return offerQuestion(id, user.qa_question, env);
+    if (!question.messageId) return;
+    const answer = msg.text.trim();
+    const correct = question.math ? /^\d{1,3}$/.test(answer) && Number(answer) === question.answer : answer === question.answer;
+    const wrongAt = safeParse(user.qa_wrong_at, []).filter(at => at > now - VERIFY_WINDOW_MS && at <= now);
+    if (!correct) wrongAt.push(now);
+    const lockedUntil = !correct && wrongAt.length >= QA_WRONG_LIMIT ? now + QA_LOCK_MS : 0;
+    const result = await env.TG_BOT_DB.prepare(`
+        UPDATE users SET user_state=?, qa_question=NULL, qa_wrong_at=?, qa_locked_until=?
+        WHERE user_id=? AND user_state='pending_verification' AND qa_question=?
+            AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
+            AND COALESCE(qa_locked_until, 0)<=?
+    `).bind(correct ? 'verified' : 'pending_verification', JSON.stringify(correct || lockedUntil ? [] : wrongAt),
+        lockedUntil, id, user.qa_question, now).run();
+    if (!result.meta.changes) return;
+    if (correct) return finishVerification(id, msg.from, env);
+    if (lockedUntil) return sendVerificationLock(id, lockedUntil, env);
+    return offerQuestion(id, null, env, true);
 }
 
 async function finishVerification(id, profile, env) {
@@ -1920,6 +2064,7 @@ async function renderAdmission(id, messageId, text, keyboard, env, parseMode) {
     const body = { chat_id: id, text, link_preview_options: { is_disabled: true },
         reply_markup: { inline_keyboard: keyboard } };
     if (parseMode) body.parse_mode = parseMode;
+    if (!messageId) return api(env.BOT_TOKEN, "sendMessage", body);
     try {
         return await api(env.BOT_TOKEN, "editMessageText", { ...body, message_id: messageId });
     } catch (error) {
@@ -1974,35 +2119,43 @@ async function showRateLimits(id, messageId, page, env) {
     const db = env.TG_BOT_DB;
     const now = Date.now();
     const cutoff = now - RATE_LIMIT_RETENTION_MS;
-    const readPage = n => db.prepare(`
+    const records = `
         SELECT bucket_key, expires_at FROM rate_limits
-        WHERE limited=1 AND expires_at>?
+        WHERE limited=1 AND bucket_key LIKE 'verify:%' AND expires_at>?
+        UNION ALL
+        SELECT 'verify:lock:' || user_id || ':0', qa_locked_until FROM users WHERE qa_locked_until>?
+    `;
+    const readPage = n => db.prepare(`
+        SELECT bucket_key, expires_at FROM (${records})
         ORDER BY expires_at DESC, bucket_key LIMIT ? OFFSET ?
-    `).bind(cutoff, ADMISSION_PAGE_SIZE + 1, (n - 1) * ADMISSION_PAGE_SIZE).all();
+    `).bind(cutoff, cutoff, ADMISSION_PAGE_SIZE + 1, (n - 1) * ADMISSION_PAGE_SIZE).all();
     let { results } = await readPage(page);
     if (!results.length && page > 1) {
-        const { total } = await db.prepare("SELECT COUNT(*) AS total FROM rate_limits WHERE limited=1 AND expires_at>?")
-            .bind(cutoff).first();
+        const { total } = await db.prepare(`SELECT COUNT(*) AS total FROM (${records})`).bind(cutoff, cutoff).first();
         page = Math.max(1, Math.ceil(total / ADMISSION_PAGE_SIZE));
         ({ results } = await readPage(page));
     }
 
+    const labels = {
+        'verify:user': "网页验证账号", 'verify:ip': "网页验证 IP", 'verify:start': "发起验证",
+        'verify:answer': "答题提交", 'verify:lock': "错答锁定"
+    };
     const entries = results.slice(0, ADMISSION_PAGE_SIZE).map(({ bucket_key, expires_at }) => {
-        const key = bucket_key.slice(0, bucket_key.lastIndexOf(':'));
-        const labels = [
-            ["private:user:", "私聊用户"], ["verify:user:", "网页验证用户"], ["verify:ip:", "网页验证 IP"]
-        ];
-        const prefix = labels.find(([prefix]) => key.startsWith(prefix));
-        const label = prefix ? `${prefix[1]} ${escape(key.slice(prefix[0].length))}` : "私聊全局";
+        const index = bucket_key.indexOf(':', 'verify:'.length);
+        const kind = bucket_key.slice(0, index);
+        const target = bucket_key.slice(index + 1, bucket_key.lastIndexOf(':'));
         const remaining = Math.ceil((expires_at - now) / 1000);
-        const status = remaining <= 0 ? "已解除" : rateLimits ? `刷新时剩余 ${remaining} 秒` : "已暂停";
-        return `${label} · ${status}`;
+        const status = remaining <= 0 ? "已解除" :
+            rateLimits || kind === 'verify:lock' ? `刷新时剩余 ${remaining} 秒` : "已暂停";
+        return `${labels[kind]} ${escape(target)} · ${status}`;
     });
+    const thresholds = await Promise.all(Object.entries(VERIFY_RATE_SETTINGS).map(async ([key, label]) =>
+        `${label}：${(await verificationRate(key, env)).max} 次 / 分钟`));
     const lines = [
-        `限流管理 · ${rateLimits ? "已开启" : "已关闭"}`,
-        `私聊：每用户 ${PRIVATE_USER_RATE.max} 条 / ${PRIVATE_USER_RATE.window / 1000} 秒，全局 ${PRIVATE_GLOBAL_RATE.max} 条 / ${PRIVATE_GLOBAL_RATE.window / 1000} 秒`,
-        `网页验证：每 IP ${VERIFY_IP_RATE.max} 次 / 分钟，每账号 ${VERIFY_USER_RATE.max} 次 / 分钟`,
-        "<code>/reset</code> 只重置验证和审批，不清除限流。",
+        `验证限流 · ${rateLimits ? "已开启" : "已关闭"}`,
+        ...thresholds,
+        "60 秒内答错 3 次会锁定验证 2 分钟。",
+        "<code>/reset</code> 只重置验证和审批，不清除限流或错答锁定。",
         "",
         `最近触发记录 · 第 ${page} 页`,
         ...(entries.length ? entries : ["暂无触发记录"])
@@ -2011,6 +2164,8 @@ async function showRateLimits(id, messageId, page, env) {
     if (page > 1) nav.push(admissionButton("⬅️ 上一页", "list", "limits", page - 1));
     if (results.length > ADMISSION_PAGE_SIZE) nav.push(admissionButton("下一页 ➡️", "list", "limits", page + 1));
     const keyboard = nav.length ? [nav] : [];
+    keyboard.push(...Object.entries(VERIFY_RATE_SETTINGS).map(([key, label]) =>
+        [{ text: `设置${label}上限`, callback_data: `config:edit:${key}` }]));
     keyboard.push([
         admissionButton("刷新", "list", "limits", page),
         admissionButton(rateLimits ? "关闭限流" : "开启限流", "toggle", "limits", page, rateLimits ? "off" : "on")
@@ -2137,9 +2292,21 @@ async function handleAdminConfig(cid, mid, type, key, val, env) {
         if (!type || type === 'menu') {
             if (!key) return render("⚙️ <b>控制面板</b>", { inline_keyboard: [[{text:"📝 基础",callback_data:"config:menu:base"},{text:"🤖 自动回复",callback_data:"config:menu:ar"}], [{text:"🚫 屏蔽词",callback_data:"config:menu:kw"},{text:"🛠 过滤",callback_data:"config:menu:fl"}], [{text:"👮 协管",callback_data:"config:menu:auth"},{text:"💾 备份/通知",callback_data:"config:menu:bak"}], [{text:"白名单",callback_data:"admit:list:allowlisted:1"},{text:"审批管理",callback_data:"admit:list:pending:1"}], [{text:"🌙 营业状态",callback_data:"config:menu:busy"},{text:"限流管理",callback_data:"admit:list:limits:1"}]] });
             if (key === 'base') {
-                const mode = await getCfg('captcha_mode', env); const captchaOn = await getBool('enable_verify', env); const qaOn = await getBool('enable_qa_verify', env);
-                let statusText = "❌ 已关闭"; if (captchaOn) statusText = mode === 'recaptcha' ? "Google" : "Cloudflare";
-                return render(`基础配置\n验证码模式: ${statusText}\n问题验证: ${qaOn?"✅":"❌"}`, { inline_keyboard: [[{text:"欢迎语",callback_data:"config:edit:welcome_msg"},{text:"问题",callback_data:"config:edit:verif_q"},{text:"答案",callback_data:"config:edit:verif_a"}], [{text: `验证码模式: ${statusText} (点击切换)`, callback_data:`config:rotate_mode`}], [{text: `问题验证: ${qaOn?"✅ 开启":"❌ 关闭"}`, callback_data:`config:toggle:enable_qa_verify:${!qaOn}`}], [back]] });
+                const mode = await getCfg('captcha_mode', env);
+                const captchaOn = await getBool('enable_verify', env);
+                const qaOn = await getBool('enable_qa_verify', env);
+                const math = (await getCfg('qa_mode', env)) === 'math';
+                const maxOps = boundedSetting(await getCfg('qa_max_ops', env), DEFAULTS.qa_max_ops, 4);
+                const captcha = captchaOn ? (mode === 'recaptcha' ? "Google" : "Cloudflare") : "已关闭";
+                return render(`基础配置\n网页验证：${captcha}\n问题验证：${qaOn ? "已开启" : "已关闭"}\n题目模式：${math ? `自动算术（最多 ${maxOps} 个运算符）` : "自定义题"}`, { inline_keyboard: [
+                    [{ text: "欢迎语", callback_data: "config:edit:welcome_msg" }],
+                    [{ text: "切换网页验证码", callback_data: "config:rotate_mode" }],
+                    [{ text: qaOn ? "关闭问题验证" : "开启问题验证", callback_data: `config:toggle:enable_qa_verify:${!qaOn}` }],
+                    [{ text: math ? "使用自定义题" : "使用自动算术题", callback_data: `config:toggle:qa_mode:${math ? "custom" : "math"}` }],
+                    math ? [{ text: "设置最大运算符数", callback_data: "config:edit:qa_max_ops" }] :
+                        [{ text: "问题", callback_data: "config:edit:verif_q" }, { text: "答案", callback_data: "config:edit:verif_a" }],
+                    [back]
+                ] });
             }
             if (key === 'fl') return render("🛠 <b>过滤设置</b>", await getFilterKB(env));
             if (['ar','kw','auth'].includes(key)) return render(`列表: ${key}`, await getListKB(key, env, Number(val || 0)));
@@ -2152,7 +2319,7 @@ async function handleAdminConfig(cid, mid, type, key, val, env) {
                 return render(`🌙 <b>营业状态</b>\n当前: ${on?"🔴 休息中":"🟢 营业中"}\n回复语: ${escape(msg)}`, { inline_keyboard: [[{text:`切换为 ${on?"🟢 营业":"🔴 休息"}`,callback_data:`config:toggle:busy_mode:${!on}`}], [{text:"✏️ 修改回复语",callback_data:"config:edit:busy_msg"}], [back]] });
             }
         }
-        if (type === 'toggle') { await setCfg(key, val, env); return key==='busy_mode' ? handleAdminConfig(cid,mid,'menu','busy',null,env) : (key==='enable_qa_verify' ? handleAdminConfig(cid,mid,'menu','base',null,env) : render("🛠 <b>过滤设置</b>", await getFilterKB(env))); }
+        if (type === 'toggle') { await setCfg(key, val, env); return key==='busy_mode' ? handleAdminConfig(cid,mid,'menu','busy',null,env) : (['enable_qa_verify', 'qa_mode'].includes(key) ? handleAdminConfig(cid,mid,'menu','base',null,env) : render("🛠 <b>过滤设置</b>", await getFilterKB(env))); }
         if (type === 'cl') { await setCfg(key, key==='authorized_admins'?'[]':'', env); return handleAdminConfig(cid, mid, 'menu', key==='blocked_topic_id'?'bak':(key==='authorized_admins'?'auth':'bak'), null, env); }
         if (type === 'del') {
             const realK = key==='kw'?'block_keywords':(key==='auth'?'authorized_admins':'keyword_responses');
@@ -2168,6 +2335,9 @@ async function handleAdminConfig(cid, mid, type, key, val, env) {
         if (type === 'edit' || type === 'add') {
             await setCfg(`admin_state:${cid}`, JSON.stringify({ action: 'input', key: key + (type==='add'?'_add':'') }), env);
             let promptText = `请输入 ${escape(key)} 的值（<code>/cancel</code> 取消）：`;
+            if (Object.hasOwn(VERIFY_RATE_SETTINGS, key)) promptText =
+                `请输入${VERIFY_RATE_SETTINGS[key]}每分钟上限（1–600，<code>/cancel</code> 取消）。`;
+            if (key === 'qa_max_ops') promptText = "请输入最大运算符数（1–4，<code>/cancel</code> 取消）。";
             if (key === 'ar' && type === 'add') promptText = `请输入自动回复规则，格式：\n<b>关键词===回复内容</b>\n\n例如：价格===请联系人工客服\n（<code>/cancel</code> 取消）`;
             if (key === 'welcome_msg') promptText = `请发送新的欢迎语（<code>/cancel</code> 取消）：\n\n• 支持 <b>文字</b> 或 <b>图片/视频/GIF</b>\n• 支持占位符: {name}\n• 直接发送媒体即可`;
             return api(env.BOT_TOKEN, "editMessageText", { chat_id: cid, message_id: mid, text: promptText, parse_mode: "HTML" });
@@ -2223,6 +2393,18 @@ async function handleAdminInput(id, msg, state, env) {
     if (txt === '/cancel') { await deleteCfg(`admin_state:${id}`, env); return handleAdminConfig(id, null, 'menu', null, null, env); }
     let k = state.key, val = txt;
     try {
+        const rateSetting = Object.hasOwn(VERIFY_RATE_SETTINGS, k);
+        if (rateSetting || k === 'qa_max_ops') {
+            const max = rateSetting ? 600 : 4;
+            const value = boundedSetting(txt.trim(), 0, max);
+            if (!value || !/^\d+$/.test(txt.trim())) return api(env.BOT_TOKEN, "sendMessage", {
+                chat_id: id, text: `请输入 1–${max} 的整数，或发送 <code>/cancel</code> 取消。`, parse_mode: "HTML"
+            });
+            await env.TG_BOT_DB.prepare("INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)")
+                .bind(k, String(value)).run();
+            await deleteCfg(`admin_state:${id}`, env);
+            return rateSetting ? showRateLimits(id, null, 1, env) : handleAdminConfig(id, null, 'menu', 'base', null, env);
+        }
         if (k === 'welcome_msg') {
             if (msg.photo || msg.video || msg.animation) {
                 let fileId, type;

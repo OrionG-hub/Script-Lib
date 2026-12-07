@@ -50,7 +50,8 @@ async function fixture(t, options = {}) {
     };
     function instance() {
         const context = vm.createContext({ fetch, setTimeout, clearTimeout, AbortController, TypeError, Request, Response, URL,
-            URLSearchParams, TextEncoder, Uint8Array, crypto: globalThis.crypto,
+            URLSearchParams, TextEncoder, Uint8Array, btoa, crypto: globalThis.crypto,
+            ...(options.random && { Math: Object.create(Math, { random: { value: options.random } }) }),
             Date: class extends Date { static now() { return options.now ? options.now() : Date.now(); } },
             console: { log() {}, warn() {}, error() {} } });
         vm.runInContext(source + exportsSource, context, { filename: join(__dirname, '../worker.js') });
@@ -213,7 +214,8 @@ test('ordinary forwarding errors do not rebuild the user topic or card', async t
 });
 
 test('integration: webhook → D1 → Telegram, duplicate update and refresh callback', async t => {
-    const f = await fixture(t, { topic: null });
+    const now = 120_000_000_000;
+    const f = await fixture(t, { topic: null, now: () => now, random: () => 0 });
     const b = f.instance();
     async function webhook(bot, update) {
         const pending = [];
@@ -226,7 +228,7 @@ test('integration: webhook → D1 → Telegram, duplicate update and refresh cal
         await Promise.all(pending);
     }
     const update = n => ({ update_id: n, message: {
-        message_id: n, date: 1000, chat: { id: 42, type: 'private' }, from: profile, text: 'hello'
+        message_id: n, date: now / 1000, chat: { id: 42, type: 'private' }, from: profile, text: 'hello'
     }});
     await Promise.all([webhook(f.bot, update(1)), webhook(b, update(2))]);
     await webhook(b, update(1));
@@ -368,7 +370,7 @@ test('known missing text card can be replaced with a photo card', async t => {
     assert.equal(f.cardSends().length, 1);
 });
 
-test('integration: warm default-config messages add two rate-limit statements and retain timestamp edits', async t => {
+test('integration: warm verified messages retain timestamp edits without charging verification limits', async t => {
     const f = await fixture(t, { info: { card_msg_id: 80, card_type: 'text', join_date: 1000 } });
     const update = n => ({ update_id: n, message: {
         message_id: n, date: 1000 + n, chat: { id: 42, type: 'private' }, from: profile, text: 'hello'
@@ -377,7 +379,7 @@ test('integration: warm default-config messages add two rate-limit statements an
     const previousText = f.calls.find(c => c.method === 'editMessageText').body.text;
     f.queries.length = 0; f.calls.length = 0;
     await f.bot.handleUpdate(update(2), f.env, {});
-    assert.equal(f.queries.length, 9);
+    assert.equal(f.queries.length, 7);
     assert.equal(configReads(f), 0);
     assert.deepEqual(f.calls.map(c => c.method), ['editMessageText', 'copyMessage']);
     assert.notEqual(f.calls[0].body.text, previousText);
@@ -464,28 +466,14 @@ test('primary admin can reset verification while preserving the topic and ban', 
     assert.equal(user.is_blocked, true);
 });
 
-test('private message bursts are limited across Worker instances', async t => {
-    let now = 100_000;
-    const f = await fixture(t, { now: () => now, info: { card_msg_id: 80, card_type: 'text', join_date: 1000 } });
+test('verified users can send a burst without triggering verification limits', async t => {
+    const f = await fixture(t, { now: () => 100_000, info: { card_msg_id: 80, card_type: 'text', join_date: 1000 } });
     const second = f.instance();
-    for (let i = 1; i <= 7; i++) {
+    for (let i = 1; i <= 8; i++) {
         await (i % 2 ? f.bot : second).handleUpdate(privateUpdate(i, { text: 'normal message' }), f.env, {});
     }
-    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 6);
-    now += 2000;
-    await second.handleUpdate(privateUpdate(8, { text: 'normal message' }), f.env, {});
-    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 7);
-});
-
-test('over-limit messages from one sender do not exhaust the shared private limit', async t => {
-    const f = await fixture(t, { now: () => 100_000 });
-    for (let i = 1; i <= 251; i++) {
-        await f.bot.handleUpdate(privateUpdate(i, { text: 'normal message' }), f.env, {});
-    }
-    await f.instance().handleUpdate(privateUpdate(252, {
-        text: '/start', chat: { id: 43, type: 'private' }, from: { id: 43, first_name: 'Bob' }
-    }), f.env, {});
-    assert(f.calls.some(c => c.method === 'sendMessage' && c.body.chat_id === '43'));
+    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 8);
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS total FROM rate_limits').get().total, 0);
 });
 
 function signedInitData(userId, now) {
@@ -801,7 +789,7 @@ test('integration: contact review defaults off and the panel applies changes acr
     assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'pending');
 });
 
-test('contact review off does not waive verification or private message rate limits for allowlisted IDs', async t => {
+test('contact review off still requires verification from allowlisted IDs', async t => {
     const f = await fixture(t, { defaultAdmission: true, now: () => 100_000 });
     await f.bot.updUser('42', { user_state: 'new', admission_state: 'allowlisted' }, f.env);
     await f.bot.handleUpdate(privateUpdate(1, { text: 'still needs verification' }), f.env, {});
@@ -810,29 +798,33 @@ test('contact review off does not waive verification or private message rate lim
     for (let id = 2; id <= 8; id++) {
         await f.instance().handleUpdate(privateUpdate(id, { text: 'verify the limit' }), f.env, {});
     }
-    assert.deepEqual(f.calls.filter(c => c.method === 'copyMessage').map(c => c.body.message_id), [2, 3, 4, 5, 6]);
+    assert.deepEqual(f.calls.filter(c => c.method === 'copyMessage').map(c => c.body.message_id), [2, 3, 4, 5, 6, 7, 8]);
 });
 
-test('integration: the rate-limit panel shows active restrictions and toggles only rate limiting', async t => {
-    let now = 100_000;
+test('integration: the verification limit panel configures limits and records their expiry', async t => {
+    let now = 120_000;
     const f = await fixture(t, { defaultAdmission: true, now: () => now });
-    for (let id = 1; id <= 7; id++) {
-        await f.bot.handleUpdate(privateUpdate(id, { text: 'counted message' }), f.env, {});
-    }
+    await f.bot.setCfg('enable_verify', 'false', f.env);
     const panel = admissionPanel(f);
     await panel.send('/start');
     await panel.tap('限流管理');
-    assert.match(panel.render().body.text, /私聊用户.*42/);
     assert.match(panel.render().body.text, /<code>\/reset<\/code>/);
-    await panel.tap('关闭限流');
-    await f.bot.handleUpdate(privateUpdate(8, { text: 'no longer rate limited' }), f.env, {});
-    assert(f.calls.some(c => c.method === 'copyMessage' && c.body.message_id === 8));
-    await panel.tap('开启限流');
-    await f.bot.handleUpdate(privateUpdate(9, { text: 'rate limiting restored' }), f.env, {});
-    assert(!f.calls.some(c => c.method === 'copyMessage' && c.body.message_id === 9));
-    now += 2000;
+    await panel.tap('设置发起验证上限');
+    await panel.send('0');
+    await panel.send('2');
+    assert.match(panel.render().body.text, /发起验证：2 次/);
+    await panel.send('/reset 42');
+    for (let id = 1; id <= 3; id++) {
+        await f.bot.handleUpdate(privateUpdate(id, { text: '/start' }), f.env, {});
+    }
     await panel.tap('刷新');
-    assert.match(panel.render().body.text, /私聊用户.*42.*已解除/);
+    assert.match(panel.render().body.text, /发起验证.*42/);
+    await panel.tap('关闭限流');
+    assert.match(panel.render().body.text, /发起验证.*已暂停/);
+    await panel.tap('开启限流');
+    now += 60_000;
+    await panel.tap('刷新');
+    assert.match(panel.render().body.text, /发起验证.*42.*已解除/);
 });
 
 test('integration: admin panel input prompts format only commands as inline code', async t => {
@@ -860,7 +852,77 @@ test('integration: reset does not clear a web limit, but disabling rate limits s
     assert.equal((await submit()).status, 429);
     await panel.send('/start');
     await panel.tap('限流管理');
-    assert.match(panel.render().body.text, /网页验证用户.*42/);
+    assert.match(panel.render().body.text, /网页验证账号.*42/);
     await panel.tap('关闭限流');
     assert.equal((await submit()).status, 400);
+});
+
+test('integration: automatic questions rotate, ignore old replies and unlock after two minutes', async t => {
+    let now = 120_000;
+    const f = await fixture(t, { defaultAdmission: true, now: () => now });
+    await f.bot.setCfg('enable_verify', 'false', f.env);
+    await f.bot.setCfg('qa_mode', 'math', f.env);
+    await f.bot.handleUpdate(adminUpdate(1, '/reset 42'), f.env, {});
+    const update = (id, text, replyId) => f.instance().handleUpdate(privateUpdate(id, {
+        text, ...(replyId ? { reply_to_message: { message_id: replyId } } : {})
+    }), f.env, {});
+    const questions = () => f.calls.filter(c => c.body.reply_markup?.force_reply);
+    const latestId = () => questions().length;
+    await update(2, '/start');
+    assert.equal(latestId(), 1);
+    const first = await f.bot.getUser('42', f.env);
+    let question = JSON.parse(first.qa_question);
+    await update(3, '-1000', question.messageId);
+    assert.equal(latestId(), 2);
+    await update(4, '-1000', question.messageId);
+    assert.equal(latestId(), 2);
+    assert.equal(f.db.prepare("SELECT count FROM rate_limits WHERE bucket_key LIKE 'verify:answer:42:%'").get().count, 1);
+    question = JSON.parse((await f.bot.getUser('42', f.env)).qa_question);
+    await update(5, '-1000', question.messageId);
+    question = JSON.parse((await f.bot.getUser('42', f.env)).qa_question);
+    await update(6, '-1000', question.messageId);
+    assert.equal(latestId(), 3);
+    await update(7, '/start');
+    assert.equal(latestId(), 3);
+    assert.equal((await f.bot.getUser('42', f.env)).is_blocked, false);
+    now += 120_000;
+    await update(8, '/start');
+    assert.equal(latestId(), 4);
+    assert.equal(new Set(questions().map(call => call.body.text)).size, 4);
+    question = JSON.parse((await f.bot.getUser('42', f.env)).qa_question);
+    await update(9, String(question.answer), question.messageId);
+    assert.equal((await f.bot.getUser('42', f.env)).user_state, 'verified');
+});
+
+test('integration: a delayed web start cannot replace an already active question', async t => {
+    const welcome = gate();
+    const resume = gate();
+    const now = 120_000;
+    const f = await fixture(t, {
+        defaultAdmission: true, now: () => now, info: { verify_nonce: 'current', verify_nonce_ts: now },
+        async respond(call) {
+            if (call.method === 'siteverify') return { json: async () => ({ success: true }) };
+            if (call.body.text?.startsWith('欢迎')) {
+                welcome.open();
+                await resume.promise;
+            }
+        }
+    });
+    Object.assign(f.env, { WORKER_URL: 'https://test.invalid', TURNSTILE_SECRET_KEY: 'mock', TURNSTILE_SITE_KEY: 'mock' });
+    await f.bot.updUser('42', { user_state: 'pending_turnstile' }, f.env);
+    const start = f.bot.handleUpdate(privateUpdate(1, { text: '/start' }), f.env, {});
+    await Promise.race([welcome.promise, start.then(() => assert.fail('welcome was not sent'))]);
+    try {
+        const response = await f.instance().worker.fetch(new Request('https://test.invalid/submit_token', {
+            method: 'POST',
+            body: JSON.stringify({ initData: signedInitData(42, now), nonce: 'current', token: 'mock' })
+        }), f.env, {});
+        assert.equal(response.status, 200);
+    } finally {
+        resume.open();
+    }
+    await start;
+    const user = await f.bot.getUser('42', f.env);
+    assert.equal(user.user_state, 'pending_verification');
+    assert(JSON.parse(user.qa_question).messageId);
 });
