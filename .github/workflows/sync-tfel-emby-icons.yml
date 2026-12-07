@@ -1,9 +1,15 @@
-name: Sync TFEL Emby icons
+name: Sync Sakura Emby icons
 
 on:
   schedule:
     - cron: '0 16 * * *'
   workflow_dispatch:
+  push:
+    branches:
+      - master
+    paths:
+      - .github/scripts/sync-tfel-emby-icons.py
+      - .github/workflows/sync-tfel-emby-icons.yml
 
 permissions:
   contents: write
@@ -15,26 +21,28 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - name: Download and validate the icon index
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Mirror the index and PNG images
         shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          source_file="$RUNNER_TEMP/TFEL-Emby.json"
-          curl --fail --silent --show-error --location --retry 3 \
-            --connect-timeout 15 --max-time 60 \
-            --output "$source_file" 'https://icon.ouo.xwx.me/TFEL-Emby.json'
-          python3 .github/scripts/sync-tfel-emby-icons.py "$source_file" icons/Sakura-EmbyIcon/TFEL-Emby.json
+          python3 .github/scripts/sync-tfel-emby-icons.py \
+            icons/Sakura-EmbyIcon \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$DEFAULT_BRANCH/icons/Sakura-EmbyIcon/images"
       - name: Commit changes
         shell: bash
         run: |
-          git add -- icons/Sakura-EmbyIcon/TFEL-Emby.json
-          if git diff --cached --quiet -- icons/Sakura-EmbyIcon/TFEL-Emby.json; then
+          git add -A -- icons/Sakura-EmbyIcon/TFEL-Emby.json icons/Sakura-EmbyIcon/images
+          if git diff --cached --quiet; then
             exit 0
           fi
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit --only -m '🔧 chore: 同步 TFEL Emby 图标索引' \
-            -m $'* 获取并校验上游图标索引\n* 更新仓库中的 JSON 快照' -- icons/Sakura-EmbyIcon/TFEL-Emby.json
+            commit -m '🔧 chore: 同步 Sakura Emby 图标镜像' \
+            -m $'* 同步上游索引和 PNG 图片的变更\n* 更新索引中的仓库图片链接'
           git push
