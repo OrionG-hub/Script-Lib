@@ -996,3 +996,30 @@ test('integration: scheduled replay resumes the backlog and rechecks the latest 
     assert.deepEqual(delivered, Array.from({ length: 7 }, (_, i) => `queued ${i + 1}`));
     assert(!f.calls.some(c => String(c.body.message_thread_id) === '7' && c.body.text === 'promotion'));
 });
+
+test('integration: only the reviewing admin can preview queued content without approving it', async t => {
+    const f = await fixture(t, { topic: null, legacy: true });
+    await f.bot.handleUpdate(privateUpdate(1, { text: '想咨询一下' }), f.env, {});
+    assert(f.calls.some(c => String(c.body.chat_id) === '42' && /现在就可以发送消息.*审批通过后/.test(c.body.text)));
+    await f.bot.handleUpdate(privateUpdate(2, { photo: [{ file_id: 'file-1' }], caption: '截图说明' }), f.env, {});
+    await f.bot.handleUpdate(privateUpdate(3, { text: '/start' }), f.env, {});
+    assert(f.calls.some(c => String(c.body.chat_id) === '42' && /等待审批.*现在就可以发送消息/s.test(c.body.text)));
+    const card = f.calls.find(c => c.body.message_thread_id === 88 && c.body.reply_markup);
+    const preview = card.body.reply_markup.inline_keyboard.flat().find(button => button.text === '预览消息');
+    assert(preview);
+    const cardId = (await f.bot.getUser('42', f.env)).review_card_id;
+    const click = (id, sender) => f.instance().handleUpdate({ update_id: id, callback_query: {
+        id: String(id), from: { id: sender }, data: preview.callback_data,
+        message: { chat: { id: -100, type: 'supergroup' }, message_thread_id: 88, message_id: cardId }
+    } }, f.env, {});
+    await click(4, 98);
+    assert(!f.calls.some(c => c.method === 'answerCallbackQuery' && /截图说明/.test(c.body.text)));
+    await click(5, 99);
+    const alert = f.calls.findLast(c => c.method === 'answerCallbackQuery');
+    assert.equal(alert.body.show_alert, true);
+    assert.match(alert.body.text, /想咨询一下.*图片.*截图说明/s);
+    assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'pending');
+    assert.equal(f.db.prepare('SELECT COUNT(*) AS total FROM admission_queue').get().total, 2);
+    assert(!f.calls.some(c => ['copyMessage', 'sendPhoto'].includes(c.method) ||
+        (c.method === 'createForumTopic' && c.body.name !== '待审批')));
+});

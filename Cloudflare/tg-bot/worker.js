@@ -284,6 +284,7 @@ async function migrateDb(env) {
     await ensureColumn(env, "users", "admission_requested_at", "INTEGER");
     await ensureColumn(env, "users", "review_card_id", "INTEGER");
     await ensureColumn(env, "users", "review_card_count", "INTEGER");
+    await ensureColumn(env, "users", "review_card_version", "INTEGER NOT NULL DEFAULT 0");
     await ensureColumn(env, "users", "review_card_lease", "INTEGER");
     await ensureColumn(env, "users", "review_drain_lease", "INTEGER");
     await ensureColumn(env, "users", "review_drain_at", "INTEGER");
@@ -871,7 +872,7 @@ async function requestAdmission(id, profile, env, message = null) {
     await Promise.all([
         refreshReviewCard(id, env).catch(error => console.warn("Review card pending retry:", error.message)),
         result.meta.changes && api(env.BOT_TOKEN, "sendMessage", {
-            chat_id: id, text: "✅ 已提交联系申请。审批通过后，等待期间发送的消息会转发给管理员。"
+            chat_id: id, text: `✅ 已提交联系申请。\n${PENDING_CONTACT_HINT}`
         }).catch(error => console.warn("Application acknowledgement failed:", error.message))
     ]);
 }
@@ -879,6 +880,9 @@ async function requestAdmission(id, profile, env, message = null) {
 const REVIEW_TOPIC_KEY = 'review_topic_id';
 const REVIEW_LEASE_MS = 180000;
 const REVIEW_BATCH_SIZE = 4;
+const REVIEW_CARD_VERSION = 1;
+const REVIEW_PREVIEW_SIZE = 3;
+const PENDING_CONTACT_HINT = "你现在就可以发送消息，审批通过后会按顺序转发给对方。";
 
 function isQueuedContactMessage(msg) {
     return msg.text !== '/start' && !parseDelCommand(msg.text || "");
@@ -940,7 +944,7 @@ async function refreshReviewCard(id, env) {
     const row = await db.prepare(`
         UPDATE users SET review_card_lease=? WHERE user_id=? AND admission_state='pending'
             AND COALESCE(review_card_lease, 0)<=?
-        RETURNING admission_profile, admission_requested_at, review_card_id, review_card_count
+        RETURNING admission_profile, admission_requested_at, review_card_id, review_card_count, review_card_version
     `).bind(lease, id, now).first();
     if (!row) return;
 
@@ -951,9 +955,10 @@ async function refreshReviewCard(id, env) {
         const countQueue = () => db.prepare("SELECT COUNT(*) AS total FROM admission_queue WHERE user_id=?").bind(id).first();
         let cardId = row.review_card_id;
         let shownCount = row.review_card_count;
+        let version = row.review_card_version;
         for (let pass = 0; pass < 2; pass++) {
             const { total } = await countQueue();
-            if (cardId && shownCount === total) return;
+            if (cardId && shownCount === total && version === REVIEW_CARD_VERSION) return;
             const requested = new Date(row.admission_requested_at).toLocaleString('zh-CN', {
                 timeZone: 'Asia/Shanghai', hour12: false
             });
@@ -962,6 +967,7 @@ async function refreshReviewCard(id, env) {
                 text: `📥 联系申请\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`,
                 link_preview_options: { is_disabled: true },
                 reply_markup: { inline_keyboard: [[
+                    { text: "预览消息", callback_data: `reviewcard:preview:${id}:${row.admission_requested_at}` },
                     { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` },
                     { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` }
                 ]] }
@@ -979,11 +985,12 @@ async function refreshReviewCard(id, env) {
                 cardId = card.message_id;
             }
             const saved = await db.prepare(`
-                UPDATE users SET review_card_id=?, review_card_count=?
+                UPDATE users SET review_card_id=?, review_card_count=?, review_card_version=?
                 WHERE user_id=? AND admission_state='pending' AND review_card_lease=? AND admission_requested_at=?
-            `).bind(cardId, total, id, lease, row.admission_requested_at).run();
+            `).bind(cardId, total, REVIEW_CARD_VERSION, id, lease, row.admission_requested_at).run();
             if (!saved.meta.changes) return;
             shownCount = total;
+            version = REVIEW_CARD_VERSION;
         }
     } catch (error) {
         if (topic && isTopicMissing(error)) {
@@ -1023,6 +1030,30 @@ async function settleReviewCard(action, id, env) {
     });
 }
 
+async function reviewMessagePreview(id, cardId, revision, env) {
+    const { results } = await env.TG_BOT_DB.prepare(`
+        SELECT payload FROM admission_queue
+        JOIN users USING (user_id)
+        WHERE user_id=? AND review_card_id=? AND admission_requested_at=? AND admission_state='pending'
+            AND failed_at IS NULL
+        ORDER BY message_id DESC LIMIT ?
+    `).bind(id, cardId, revision, REVIEW_PREVIEW_SIZE).all();
+    if (!results.length) return "暂无可预览的待转发消息。";
+    const lines = results.reverse().map(({ payload }, index) => {
+        const msg = safeParse(payload);
+        const kind = [
+            ['photo', '图片'], ['video', '视频'], ['document', '文件'], ['animation', '动图'],
+            ['audio', '音频'], ['voice', '语音'], ['video_note', '视频消息'], ['sticker', '贴纸'],
+            ['location', '位置'], ['contact', '名片'], ['poll', '投票']
+        ].find(([field]) => msg[field])?.[1];
+        const content = String(msg.text || msg.caption || "")
+            .replace(/[\u202A-\u202E\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
+        const snippet = content.length > 42 ? `${content.slice(0, 41).toWellFormed()}…` : content;
+        return `${index + 1}. ${[kind && `[${kind}]`, snippet].filter(Boolean).join(" ") || "[其他消息]"}`;
+    });
+    return ["最近待转发消息", ...lines].join("\n");
+}
+
 async function handleReviewCardCallback(cb, env) {
     const [, action, id, revision] = cb.data.split(':');
     const msg = cb.message;
@@ -1032,11 +1063,13 @@ async function handleReviewCardCallback(cb, env) {
     });
     if (!topic || !msg || String(msg.chat.id) !== String(env.ADMIN_GROUP_ID) || msg.message_thread_id !== topic ||
         !(await isPrimaryAdmin(cb.from.id, env))) return answer("无审批权限。", true);
-    if (!['approve', 'reject'].includes(action) || !/^[1-9]\d{0,15}$/.test(id || '') ||
+    if (!['preview', 'approve', 'reject'].includes(action) || !/^[1-9]\d{0,15}$/.test(id || '') ||
         !/^\d{1,15}$/.test(revision || '')) return answer("审批卡已失效。", true);
-    const card = await env.TG_BOT_DB.prepare("SELECT review_card_id FROM users WHERE user_id=? AND admission_state='pending'")
-        .bind(id).first();
+    const card = await env.TG_BOT_DB.prepare(`
+        SELECT review_card_id FROM users WHERE user_id=? AND admission_state='pending' AND admission_requested_at=?
+    `).bind(id, Number(revision)).first();
     if (card?.review_card_id !== msg.message_id) return answer("审批卡已失效。", true);
+    if (action === 'preview') return answer(await reviewMessagePreview(id, msg.message_id, Number(revision), env), true);
     const changed = await changeAdmission(action, id, env, Number(revision));
     return Promise.all([
         answer(changed ? "已处理。" : "申请状态已变化或当前无法操作。")
@@ -1102,11 +1135,11 @@ async function processAdmissionJobs(env) {
     const [cards, deliveries] = await Promise.all([
         admission ? db.prepare(`
             SELECT user_id FROM users WHERE admission_state='pending' AND COALESCE(review_card_lease, 0)<=?
-                AND (review_card_id IS NULL OR review_card_count IS NOT (
+                AND (review_card_id IS NULL OR review_card_version<>? OR review_card_count IS NOT (
                     SELECT COUNT(*) FROM admission_queue WHERE admission_queue.user_id=users.user_id
                 ))
             ORDER BY admission_requested_at LIMIT 4
-        `).bind(now).all() : { results: [] },
+        `).bind(now, REVIEW_CARD_VERSION).all() : { results: [] },
         db.prepare(`
             SELECT user_id FROM users WHERE COALESCE(review_drain_lease, 0)<=?
                 AND (admission_state='allowlisted' OR (admission_state='approved' AND user_state='verified'))
@@ -1171,7 +1204,8 @@ async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLim
     if (!canRelay) {
         if (approvalRequired && (u.admission_state === 'pending' || u.admission_state === 'rejected')) {
             if (text === "/start") return api(env.BOT_TOKEN, "sendMessage", {
-                chat_id: id, text: u.admission_state === 'pending' ? "⏳ 您的联系申请正在等待审批。" : "❌ 您的联系申请未通过。"
+                chat_id: id, text: u.admission_state === 'pending'
+                    ? `⏳ 您的联系申请正在等待审批。\n${PENDING_CONTACT_HINT}` : "❌ 您的联系申请未通过。"
             });
             if (u.admission_state === 'pending' && isQueuedContactMessage(msg)) {
                 const queued = await contactQueueInsert(id, msg, env).run();
