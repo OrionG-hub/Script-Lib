@@ -241,7 +241,7 @@ async function migrateDb(env) {
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, user_state TEXT DEFAULT 'new', is_blocked INTEGER DEFAULT 0, is_muted INTEGER DEFAULT 0, block_count INTEGER DEFAULT 0, first_message_sent INTEGER DEFAULT 0, topic_id TEXT, topic_creating INTEGER DEFAULT 0, topic_lock_at INTEGER, card_creating INTEGER DEFAULT 0, card_lock_at INTEGER, user_info_json TEXT, updated_at INTEGER)`),
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS messages (user_id TEXT, message_id TEXT, text TEXT, date INTEGER, topic_message_id TEXT, PRIMARY KEY (user_id, message_id))`),
         env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS processed_updates (update_id TEXT PRIMARY KEY, processed_at INTEGER NOT NULL)`),
-        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS rate_limits (bucket_key TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, count INTEGER NOT NULL)`)
+        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS rate_limits (bucket_key TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, count INTEGER NOT NULL, limited INTEGER NOT NULL DEFAULT 0)`)
     ]);
     await ensureColumn(env, "users", "is_muted", "INTEGER DEFAULT 0");
     await ensureColumn(env, "users", "topic_creating", "INTEGER DEFAULT 0");
@@ -254,6 +254,7 @@ async function migrateDb(env) {
     await ensureColumn(env, "users", "admission_requested_at", "INTEGER");
     await ensureColumn(env, "messages", "topic_message_id", "TEXT");
     await ensureColumn(env, "processed_updates", "processed_at", "INTEGER DEFAULT 0");
+    await ensureColumn(env, "rate_limits", "limited", "INTEGER NOT NULL DEFAULT 0");
     await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_users_topic_id ON users(topic_id)`);
     await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date)`);
     await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_messages_topic_message_id ON messages(topic_message_id)`);
@@ -289,15 +290,28 @@ async function claimUpdate(updateId, env) {
     return Number(result.meta?.changes || 0) === 1;
 }
 
+// 风控开关跨 Worker 实例读取，避免缓存延迟造成准入规则不一致。
+async function getContactPolicy(env) {
+    const { results } = await env.TG_BOT_DB.prepare(
+        "SELECT key, value FROM config WHERE key IN ('enable_contact_review', 'enable_rate_limits')"
+    ).all();
+    const settings = Object.fromEntries(results.map(({ key, value }) => [key, value]));
+    return {
+        admission: settings.enable_contact_review === 'true',
+        rateLimits: settings.enable_rate_limits !== 'false'
+    };
+}
+
 async function withinRateLimit(env, key, { window, max }) {
     const bucket = Math.floor(Date.now() / window);
     const row = await env.TG_BOT_DB.prepare(`
         INSERT INTO rate_limits (bucket_key, expires_at, count) VALUES (?, ?, 1)
-        ON CONFLICT(bucket_key) DO UPDATE SET count = count + 1
-        WHERE rate_limits.count < ?
-        RETURNING count
-    `).bind(`${key}:${bucket}`, (bucket + 1) * window, max).first();
-    return row !== null;
+        ON CONFLICT(bucket_key) DO UPDATE SET
+            count = MIN(count + 1, ?), limited = CASE WHEN count >= ? THEN 1 ELSE 0 END
+        WHERE rate_limits.limited = 0
+        RETURNING limited
+    `).bind(`${key}:${bucket}`, (bucket + 1) * window, max, max).first();
+    return row?.limited === 0;
 }
 
 async function cleanupRateLimits(env) {
@@ -402,11 +416,14 @@ async function handleUpdate(update, env, ctx) {
 
     if (msg.chat.type === "private") {
         const id = msg.chat.id.toString();
-        if (!(await isAuthAdmin(id, env))) {
+        const trusted = await isAuthAdmin(id, env);
+        const policy = trusted ? { admission: false, rateLimits: false } : await getContactPolicy(env);
+        if (policy.rateLimits) {
             if (!(await withinRateLimit(env, `private:user:${id}`, PRIVATE_USER_RATE))) return;
             if (!(await withinRateLimit(env, "private:global", PRIVATE_GLOBAL_RATE))) return;
         }
-        return update.edited_message ? handleEdit(msg, env) : handlePrivate(msg, env, ctx);
+        const access = { trusted, approvalRequired: policy.admission };
+        return update.edited_message ? handleEdit(msg, env, access) : handlePrivate(msg, env, ctx, access);
     }
 
     if (!update.edited_message && msg.chat.id.toString() === env.ADMIN_GROUP_ID) {
@@ -720,9 +737,11 @@ function hasAdmission(user) {
 async function handleAdmissionCommand(id, command, args, env) {
     const [action, target, ...extra] = args.trim().split(/\s+/).filter(Boolean);
     const db = env.TG_BOT_DB;
-    const reply = text => api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text });
-    const usage = command === 'review' ? "用法：/review [list [页码] | approve|reject|revoke <用户 ID>]" :
-        "用法：/whitelist [list [页码] | add|remove <用户 ID>]";
+    const reply = text => api(env.BOT_TOKEN, "sendMessage", {
+        chat_id: id, text, parse_mode: "HTML", link_preview_options: { is_disabled: true }
+    });
+    const usage = command === 'review' ? "用法：<code>/review [list [页码] | approve|reject|revoke &lt;用户 ID&gt;]</code>" :
+        "用法：<code>/whitelist [list [页码] | add|remove &lt;用户 ID&gt;]</code>";
     if (extra.length) return reply(usage);
 
     if (!action || action === 'list') {
@@ -734,11 +753,11 @@ async function handleAdmissionCommand(id, command, args, env) {
             ORDER BY admission_requested_at, user_id LIMIT 21 OFFSET ?
         `).bind(reviewing ? 'pending' : 'allowlisted', (page - 1) * 20).all();
         const header = reviewing
-            ? "待审批用户 · /review approve|reject <用户 ID>"
-            : "白名单 · /whitelist add|remove <用户 ID>";
-        const entries = results.slice(0, 20).map(row => [row.user_id, row.admission_profile].filter(Boolean).join(" · "));
+            ? "待审批用户 · <code>/review approve|reject &lt;用户 ID&gt;</code>"
+            : "白名单 · <code>/whitelist add|remove &lt;用户 ID&gt;</code>";
+        const entries = results.slice(0, 20).map(row => escape([row.user_id, row.admission_profile].filter(Boolean).join(" · ")));
         if (!entries.length) entries.push("暂无用户");
-        if (results.length > 20) entries.push(`下一页：/${command} list ${page + 1}`);
+        if (results.length > 20) entries.push(`下一页：<code>/${command} list ${page + 1}</code>`);
         return reply([header, ...entries].join("\n"));
     }
 
@@ -800,7 +819,7 @@ async function requestAdmission(id, profile, env) {
 }
 
 // 私聊消息处理总线 (用户侧逻辑入口)
-async function handlePrivate(msg, env, ctx) {
+async function handlePrivate(msg, env, ctx, { trusted, approvalRequired }) {
     const id = msg.chat.id.toString();
     const text = msg.text || "";
     const isAdm = await isPrimaryAdmin(id, env);
@@ -811,7 +830,9 @@ async function handlePrivate(msg, env, ctx) {
     }
     if (isAdm && /^\/reset(?:\s|$)/.test(text)) {
         const target = text.trim().match(/^\/reset\s+([1-9]\d*)$/)?.[1];
-        if (!target) return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "用法：/reset <用户 ID>" });
+        if (!target) return api(env.BOT_TOKEN, "sendMessage", {
+            chat_id: id, text: "用法：<code>/reset &lt;用户 ID&gt;</code>", parse_mode: "HTML"
+        });
         const result = await env.TG_BOT_DB.prepare(`
             UPDATE users SET user_state='new',
                 admission_state=CASE WHEN admission_state='allowlisted' THEN 'allowlisted' ELSE 'none' END,
@@ -828,7 +849,7 @@ async function handlePrivate(msg, env, ctx) {
         return handleAdminConfig(id, null, 'menu', null, null, env);
     }
     if (isAdm && text === "/help") {
-        return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "ℹ️ <b>帮助</b>\n• 回复消息即对话\n• /start 打开面板\n• /review 查看待审批用户\n• /whitelist 管理白名单\n• /reset 重置验证和审批\n• /del、/del N、/del all 删除消息\n• 管理群话题内支持 /ban /unban /card /terminate", parse_mode: "HTML" });
+        return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "ℹ️ <b>帮助</b>\n• 回复消息即对话\n• <code>/start</code> 打开面板\n• <code>/review</code> 查看待审批用户\n• <code>/whitelist</code> 管理白名单\n• <code>/reset</code> 重置验证和审批\n• <code>/del</code>、<code>/del N</code>、<code>/del all</code> 删除消息\n• 管理群话题内支持 <code>/ban</code> <code>/unban</code> <code>/card</code> <code>/terminate</code>", parse_mode: "HTML" });
     }
 
     const u = await getUser(id, env);
@@ -840,48 +861,49 @@ async function handlePrivate(msg, env, ctx) {
         if (state?.action === 'input') return handleAdminInput(id, msg, state, env);
     }
 
-    if (hasAdmission(u) || await isAuthAdmin(id, env)) {
-        if (text === "/start") {
-            if (u.topic_id) await syncTopicProfile(u, msg.from, env);
-            return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "✅ 现在可以发送消息联系管理员。" });
+    const canRelay = trusted || (approvalRequired ? hasAdmission(u) : u.user_state === 'verified');
+    if (!canRelay) {
+        if (approvalRequired && (u.admission_state === 'pending' || u.admission_state === 'rejected')) {
+            if (text === "/start") return api(env.BOT_TOKEN, "sendMessage", {
+                chat_id: id, text: u.admission_state === 'pending' ? "⏳ 您的联系申请正在等待审批。" : "❌ 您的联系申请未通过。"
+            });
+            return;
         }
-        if (!isAdm && text === "/del") return handleUserDelete(msg, u, env);
-        if (!isAdm && parseDelCommand(text)) {
+        if (u.user_state === 'verified') return requestAdmission(id, msg.from, env);
+
+        const isCaptchaOn = await getBool('enable_verify', env);
+        const isQAOn = await getBool('enable_qa_verify', env);
+        if (!isCaptchaOn && !isQAOn) {
+            await updUser(id, { user_state: 'verified' }, env);
+            if (approvalRequired) return requestAdmission(id, msg.from, env);
+        } else {
+            if (text === "/start") return sendStart(id, msg, env, approvalRequired);
+            if (u.user_state === 'pending_verification' && isQAOn) return verifyAnswer(id, text, msg.from, env);
+            const now = Date.now();
+            if (now - (CACHE.warn_cd[id] || 0) < 3000) return;
+            CACHE.warn_cd[id] = now;
             return api(env.BOT_TOKEN, "sendMessage", {
-                chat_id: id, text: "⚠️ 用户侧只能回复要删除的消息后使用 /del 命令",
-                reply_to_message_id: msg.message_id
+                chat_id: id, text: "❗️ 请发送 /start 完成验证。", reply_to_message_id: msg.message_id
             });
         }
-        return handleVerifiedMsg(msg, u, env);
     }
 
-    if (u.admission_state === 'pending' || u.admission_state === 'rejected') {
-        if (text === "/start") return api(env.BOT_TOKEN, "sendMessage", {
-            chat_id: id, text: u.admission_state === 'pending' ? "⏳ 您的联系申请正在等待审批。" : "❌ 您的联系申请未通过。"
+    if (text === "/start") {
+        if (u.topic_id) await syncTopicProfile(u, msg.from, env);
+        return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "✅ 现在可以发送消息联系管理员。" });
+    }
+    if (!isAdm && text === "/del") return handleUserDelete(msg, u, env);
+    if (!isAdm && parseDelCommand(text)) {
+        return api(env.BOT_TOKEN, "sendMessage", {
+            chat_id: id, text: "⚠️ 用户侧只能回复要删除的消息后使用 /del 命令",
+            reply_to_message_id: msg.message_id
         });
-        return;
     }
-    if (u.user_state === 'verified') return requestAdmission(id, msg.from, env);
-
-    const isCaptchaOn = await getBool('enable_verify', env);
-    const isQAOn = await getBool('enable_qa_verify', env);
-    if (!isCaptchaOn && !isQAOn) {
-        await updUser(id, { user_state: 'verified' }, env);
-        return requestAdmission(id, msg.from, env);
-    }
-    if (text === "/start") return sendStart(id, msg, env);
-    if (u.user_state === 'pending_verification' && isQAOn) return verifyAnswer(id, text, msg.from, env);
-
-    const now = Date.now();
-    if (now - (CACHE.warn_cd[id] || 0) < 3000) return;
-    CACHE.warn_cd[id] = now;
-    return api(env.BOT_TOKEN, "sendMessage", {
-        chat_id: id, text: "❗️ 请发送 /start 完成验证。", reply_to_message_id: msg.message_id
-    });
+    return handleVerifiedMsg(msg, u, env);
 }
 
 // 首次接入：渲染欢迎页面与验证环节
-async function sendStart(id, msg, env) {
+async function sendStart(id, msg, env, approvalRequired) {
     let welcomeRaw = await getCfg('welcome_msg', env);
     const firstName = (msg.from.first_name || "用户").replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     const nameDisplay = escape(firstName);
@@ -931,9 +953,9 @@ async function sendStart(id, msg, env) {
         const result = await env.TG_BOT_DB.prepare(`
             UPDATE users SET user_state='pending_turnstile',
                 user_info_json=json_set(COALESCE(user_info_json, '{}'), '$.verify_nonce', ?, '$.verify_nonce_ts', ?)
-            WHERE user_id=? AND user_state<>'verified' AND admission_state='none'
+            WHERE user_id=? AND user_state<>'verified' AND (?=0 OR admission_state='none')
                 AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
-        `).bind(nonce, Date.now(), id).run();
+        `).bind(nonce, Date.now(), id, Number(approvalRequired)).run();
         if (!result.meta.changes) return;
         return api(env.BOT_TOKEN, "sendMessage", {
             chat_id: id,
@@ -944,9 +966,9 @@ async function sendStart(id, msg, env) {
     } else if (isQAOn) {
         const result = await env.TG_BOT_DB.prepare(`
             UPDATE users SET user_state='pending_verification'
-            WHERE user_id=? AND user_state<>'verified' AND admission_state='none'
+            WHERE user_id=? AND user_state<>'verified' AND (?=0 OR admission_state='none')
                 AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
-        `).bind(id).run();
+        `).bind(id, Number(approvalRequired)).run();
         if (!result.meta.changes) return;
         return api(env.BOT_TOKEN, "sendMessage", {
             chat_id: id,
@@ -1700,10 +1722,10 @@ async function handleAdminReply(msg, env) {
     }
 }
 
-async function handleEdit(msg, env) {
+async function handleEdit(msg, env, { trusted, approvalRequired }) {
     const u = await getUser(msg.from.id.toString(), env);
     if (!u.topic_id || u.is_blocked || u.is_muted) return;
-    if (!hasAdmission(u) && !(await isAuthAdmin(u.user_id, env))) return;
+    if (!trusted && !(approvalRequired ? hasAdmission(u) : u.user_state === 'verified')) return;
 
     const messageId = String(msg.message_id);
     const old = await sql(env, "SELECT text, topic_message_id FROM messages WHERE user_id=? AND message_id=?", [u.user_id, messageId], 'first');
@@ -1737,15 +1759,16 @@ async function handleVerifyPage(url, env) {
 
 async function handleTokenSubmit(req, env) {
     try {
+        const { rateLimits } = await getContactPolicy(env);
         const ip = req.headers.get('CF-Connecting-IP');
-        if (ip && !(await withinRateLimit(env, `verify:ip:${ip}`, VERIFY_IP_RATE))) {
+        if (rateLimits && ip && !(await withinRateLimit(env, `verify:ip:${ip}`, VERIFY_IP_RATE))) {
             return new Response(JSON.stringify({ success: false }), { status: 429, headers: { 'Retry-After': '60' } });
         }
         const { token, userId, nonce, initData } = await req.json();
         const parsed = await verifyTelegramInitData(initData || "", env.BOT_TOKEN, 600);
         const verifiedUserId = parsed?.userId?.toString();
         if (!verifiedUserId) throw new Error("Invalid Telegram initData");
-        if (!(await withinRateLimit(env, `verify:user:${verifiedUserId}`, VERIFY_USER_RATE))) {
+        if (rateLimits && !(await withinRateLimit(env, `verify:user:${verifiedUserId}`, VERIFY_USER_RATE))) {
             return new Response(JSON.stringify({ success: false }), { status: 429, headers: { 'Retry-After': '60' } });
         }
         if (userId && userId.toString() !== verifiedUserId) throw new Error("Invalid Telegram initData");
@@ -1780,7 +1803,7 @@ async function handleTokenSubmit(req, env) {
         if (needsAnswer) {
             await api(env.BOT_TOKEN, "sendMessage", { chat_id: verifiedUserId, text: "✅ 验证通过！\n请回答：\n" + await getCfg('verif_q', env) });
         } else {
-            await requestAdmission(verifiedUserId, parsed.user, env);
+            await finishVerification(verifiedUserId, parsed.user, env);
         }
         return new Response(JSON.stringify({ success: true }));
     } catch (e) {
@@ -1796,8 +1819,13 @@ async function verifyAnswer(id, ans, profile, env) {
             WHERE user_id=? AND user_state='pending_verification' AND COALESCE(is_blocked, 0)=0
         `).bind(id).run();
         if (!result.meta.changes) return;
-        return requestAdmission(id, profile, env);
+        return finishVerification(id, profile, env);
     } else return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "❌ 错误" });
+}
+
+async function finishVerification(id, profile, env) {
+    if ((await getContactPolicy(env)).admission) return requestAdmission(id, profile, env);
+    return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "✅ 验证通过！现在可以发送消息联系管理员。" });
 }
 
 // --- 8. 菜单回调调度控制室 ---
@@ -1888,9 +1916,10 @@ async function clearAdmissionDraft(id, env, messageId = null) {
     `).bind(`admin_state:${id}`, messageId, messageId).run();
 }
 
-async function renderAdmission(id, messageId, text, keyboard, env) {
+async function renderAdmission(id, messageId, text, keyboard, env, parseMode) {
     const body = { chat_id: id, text, link_preview_options: { is_disabled: true },
         reply_markup: { inline_keyboard: keyboard } };
+    if (parseMode) body.parse_mode = parseMode;
     try {
         return await api(env.BOT_TOKEN, "editMessageText", { ...body, message_id: messageId });
     } catch (error) {
@@ -1908,6 +1937,7 @@ function admissionLabel(row) {
 
 async function showAdmissionList(id, messageId, view, page, env) {
     const db = env.TG_BOT_DB;
+    const { admission } = await getContactPolicy(env);
     const readPage = n => db.prepare(`
         SELECT user_id, admission_profile, user_info_json FROM users WHERE admission_state=?
         ORDER BY admission_requested_at, user_id LIMIT ? OFFSET ?
@@ -1932,9 +1962,61 @@ async function showAdmissionList(id, messageId, view, page, env) {
     if (results.length > ADMISSION_PAGE_SIZE) nav.push(admissionButton("下一页 ➡️", "list", view, page + 1));
     if (nav.length) keyboard.push(nav);
     if (view === 'allowlisted') keyboard.push([admissionButton("添加用户", "add", view, page)]);
+    keyboard.push([admissionButton(admission ? "关闭白名单与审批" : "开启白名单与审批",
+        "toggle", view, page, admission ? "off" : "on")]);
     keyboard.push([{ text: "🔙 返回主菜单", callback_data: "config:menu" }]);
-    const text = `${ADMISSION_VIEWS[view].title} · 第 ${page} 页${results.length ? "" : "\n暂无用户"}`;
+    const text = `${ADMISSION_VIEWS[view].title} · 第 ${page} 页\n白名单与审批：${admission ? "已开启" : "已关闭"}${results.length ? "" : "\n暂无用户"}`;
     return renderAdmission(id, messageId, text, keyboard, env);
+}
+
+async function showRateLimits(id, messageId, page, env) {
+    const { rateLimits } = await getContactPolicy(env);
+    const db = env.TG_BOT_DB;
+    const now = Date.now();
+    const cutoff = now - RATE_LIMIT_RETENTION_MS;
+    const readPage = n => db.prepare(`
+        SELECT bucket_key, expires_at FROM rate_limits
+        WHERE limited=1 AND expires_at>?
+        ORDER BY expires_at DESC, bucket_key LIMIT ? OFFSET ?
+    `).bind(cutoff, ADMISSION_PAGE_SIZE + 1, (n - 1) * ADMISSION_PAGE_SIZE).all();
+    let { results } = await readPage(page);
+    if (!results.length && page > 1) {
+        const { total } = await db.prepare("SELECT COUNT(*) AS total FROM rate_limits WHERE limited=1 AND expires_at>?")
+            .bind(cutoff).first();
+        page = Math.max(1, Math.ceil(total / ADMISSION_PAGE_SIZE));
+        ({ results } = await readPage(page));
+    }
+
+    const entries = results.slice(0, ADMISSION_PAGE_SIZE).map(({ bucket_key, expires_at }) => {
+        const key = bucket_key.slice(0, bucket_key.lastIndexOf(':'));
+        const labels = [
+            ["private:user:", "私聊用户"], ["verify:user:", "网页验证用户"], ["verify:ip:", "网页验证 IP"]
+        ];
+        const prefix = labels.find(([prefix]) => key.startsWith(prefix));
+        const label = prefix ? `${prefix[1]} ${escape(key.slice(prefix[0].length))}` : "私聊全局";
+        const remaining = Math.ceil((expires_at - now) / 1000);
+        const status = remaining <= 0 ? "已解除" : rateLimits ? `刷新时剩余 ${remaining} 秒` : "已暂停";
+        return `${label} · ${status}`;
+    });
+    const lines = [
+        `限流管理 · ${rateLimits ? "已开启" : "已关闭"}`,
+        `私聊：每用户 ${PRIVATE_USER_RATE.max} 条 / ${PRIVATE_USER_RATE.window / 1000} 秒，全局 ${PRIVATE_GLOBAL_RATE.max} 条 / ${PRIVATE_GLOBAL_RATE.window / 1000} 秒`,
+        `网页验证：每 IP ${VERIFY_IP_RATE.max} 次 / 分钟，每账号 ${VERIFY_USER_RATE.max} 次 / 分钟`,
+        "<code>/reset</code> 只重置验证和审批，不清除限流。",
+        "",
+        `最近触发记录 · 第 ${page} 页`,
+        ...(entries.length ? entries : ["暂无触发记录"])
+    ];
+    const nav = [];
+    if (page > 1) nav.push(admissionButton("⬅️ 上一页", "list", "limits", page - 1));
+    if (results.length > ADMISSION_PAGE_SIZE) nav.push(admissionButton("下一页 ➡️", "list", "limits", page + 1));
+    const keyboard = nav.length ? [nav] : [];
+    keyboard.push([
+        admissionButton("刷新", "list", "limits", page),
+        admissionButton(rateLimits ? "关闭限流" : "开启限流", "toggle", "limits", page, rateLimits ? "off" : "on")
+    ]);
+    keyboard.push([{ text: "🔙 返回主菜单", callback_data: "config:menu" }]);
+    return renderAdmission(id, messageId, lines.join("\n"), keyboard, env, "HTML");
 }
 
 async function handleAdmissionCallback(cb, env) {
@@ -1947,10 +2029,24 @@ async function handleAdmissionCallback(cb, env) {
     }
     const [, operation, view, pageText, target, revision] = cb.data.split(':');
     const page = Number(pageText);
-    if (!Object.hasOwn(ADMISSION_VIEWS, view) || !Number.isSafeInteger(page) || page < 1 || page > 1000000) {
+    if ((view !== 'limits' && !Object.hasOwn(ADMISSION_VIEWS, view)) ||
+        !Number.isSafeInteger(page) || page < 1 || page > 1000000) {
         return answer("页面已失效，请重新打开面板。", true);
     }
     const messageId = msg.message_id;
+    if (operation === 'toggle' && (target === 'on' || target === 'off')) {
+        const key = view === 'limits' ? 'enable_rate_limits' : 'enable_contact_review';
+        await env.TG_BOT_DB.prepare("INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)")
+            .bind(key, target === 'on' ? 'true' : 'false').run();
+        await answer("已更新。").catch(error => console.warn("Policy callback acknowledgement failed:", error.message));
+        return view === 'limits' ? showRateLimits(id, messageId, page, env) :
+            showAdmissionList(id, messageId, view, page, env);
+    }
+    if (view === 'limits') {
+        if (operation !== 'list') return answer("操作已失效，请重新打开面板。", true);
+        await answer();
+        return showRateLimits(id, messageId, page, env);
+    }
     if (operation === 'list') {
         await answer();
         await clearAdmissionDraft(id, env, messageId);
@@ -2017,7 +2113,9 @@ async function handleAdmissionCallback(cb, env) {
 async function handleAdmissionInput(id, msg, state, savedState, env) {
     const input = (msg.text || "").trim();
     if (input !== '/cancel' && !/^[1-9]\d{0,15}$/.test(input)) {
-        return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "请输入数字用户 ID，或发送 /cancel 取消。" });
+        return api(env.BOT_TOKEN, "sendMessage", {
+            chat_id: id, text: "请输入数字用户 ID，或发送 <code>/cancel</code> 取消。", parse_mode: "HTML"
+        });
     }
     const claim = await env.TG_BOT_DB.prepare("DELETE FROM config WHERE key=? AND value=?")
         .bind(`admin_state:${id}`, savedState).run();
@@ -2037,7 +2135,7 @@ async function handleAdminConfig(cid, mid, type, key, val, env) {
     const back = { text: "🔙 返回", callback_data: "config:menu" };
     try {
         if (!type || type === 'menu') {
-            if (!key) return render("⚙️ <b>控制面板</b>", { inline_keyboard: [[{text:"📝 基础",callback_data:"config:menu:base"},{text:"🤖 自动回复",callback_data:"config:menu:ar"}], [{text:"🚫 屏蔽词",callback_data:"config:menu:kw"},{text:"🛠 过滤",callback_data:"config:menu:fl"}], [{text:"👮 协管",callback_data:"config:menu:auth"},{text:"💾 备份/通知",callback_data:"config:menu:bak"}], [{text:"白名单",callback_data:"admit:list:allowlisted:1"},{text:"审批管理",callback_data:"admit:list:pending:1"}], [{text:"🌙 营业状态",callback_data:"config:menu:busy"}]] });
+            if (!key) return render("⚙️ <b>控制面板</b>", { inline_keyboard: [[{text:"📝 基础",callback_data:"config:menu:base"},{text:"🤖 自动回复",callback_data:"config:menu:ar"}], [{text:"🚫 屏蔽词",callback_data:"config:menu:kw"},{text:"🛠 过滤",callback_data:"config:menu:fl"}], [{text:"👮 协管",callback_data:"config:menu:auth"},{text:"💾 备份/通知",callback_data:"config:menu:bak"}], [{text:"白名单",callback_data:"admit:list:allowlisted:1"},{text:"审批管理",callback_data:"admit:list:pending:1"}], [{text:"🌙 营业状态",callback_data:"config:menu:busy"},{text:"限流管理",callback_data:"admit:list:limits:1"}]] });
             if (key === 'base') {
                 const mode = await getCfg('captcha_mode', env); const captchaOn = await getBool('enable_verify', env); const qaOn = await getBool('enable_qa_verify', env);
                 let statusText = "❌ 已关闭"; if (captchaOn) statusText = mode === 'recaptcha' ? "Google" : "Cloudflare";
@@ -2069,9 +2167,9 @@ async function handleAdminConfig(cid, mid, type, key, val, env) {
         }
         if (type === 'edit' || type === 'add') {
             await setCfg(`admin_state:${cid}`, JSON.stringify({ action: 'input', key: key + (type==='add'?'_add':'') }), env);
-            let promptText = `请输入 ${key} 的值 (/cancel 取消):`;
-            if (key === 'ar' && type === 'add') promptText = `请输入自动回复规则，格式：\n<b>关键词===回复内容</b>\n\n例如：价格===请联系人工客服\n(/cancel 取消)`;
-            if (key === 'welcome_msg') promptText = `请发送新的欢迎语 (/cancel 取消):\n\n• 支持 <b>文字</b> 或 <b>图片/视频/GIF</b>\n• 支持占位符: {name}\n• 直接发送媒体即可`;
+            let promptText = `请输入 ${escape(key)} 的值（<code>/cancel</code> 取消）：`;
+            if (key === 'ar' && type === 'add') promptText = `请输入自动回复规则，格式：\n<b>关键词===回复内容</b>\n\n例如：价格===请联系人工客服\n（<code>/cancel</code> 取消）`;
+            if (key === 'welcome_msg') promptText = `请发送新的欢迎语（<code>/cancel</code> 取消）：\n\n• 支持 <b>文字</b> 或 <b>图片/视频/GIF</b>\n• 支持占位符: {name}\n• 直接发送媒体即可`;
             return api(env.BOT_TOKEN, "editMessageText", { chat_id: cid, message_id: mid, text: promptText, parse_mode: "HTML" });
         }
     } catch (e) {

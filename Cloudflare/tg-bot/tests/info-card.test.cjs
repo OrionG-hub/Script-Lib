@@ -58,6 +58,7 @@ async function fixture(t, options = {}) {
     }
     const bot = instance();
     await bot.migrateDb(env);
+    if (!options.defaultAdmission) db.prepare("INSERT INTO config (key, value) VALUES ('enable_contact_review', 'true')").run();
     const info = { name: 'Alice', username: 'alice', ...options.info };
     db.prepare("INSERT INTO users (user_id, topic_id, user_state, user_info_json, admission_state) VALUES ('42', ?, 'verified', ?, ?)")
         .run(options.topic === undefined ? '7' : options.topic, JSON.stringify(info), options.legacy ? 'none' : 'approved');
@@ -376,7 +377,7 @@ test('integration: warm default-config messages add two rate-limit statements an
     const previousText = f.calls.find(c => c.method === 'editMessageText').body.text;
     f.queries.length = 0; f.calls.length = 0;
     await f.bot.handleUpdate(update(2), f.env, {});
-    assert.equal(f.queries.length, 8);
+    assert.equal(f.queries.length, 9);
     assert.equal(configReads(f), 0);
     assert.deepEqual(f.calls.map(c => c.method), ['editMessageText', 'copyMessage']);
     assert.notEqual(f.calls[0].body.text, previousText);
@@ -781,4 +782,85 @@ test('integration: an expired callback acknowledgement does not suppress approva
     assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'approved');
     assert(f.calls.some(c => String(c.body.chat_id) === '42' && /审批已通过/.test(c.body.text)));
     assert.match(panel.render().body.text, /暂无用户/);
+});
+
+test('integration: contact review defaults off and the panel applies changes across Worker instances', async t => {
+    const f = await fixture(t, { legacy: true, defaultAdmission: true, now: () => 100_000 });
+    const panel = admissionPanel(f);
+    await f.bot.handleUpdate(privateUpdate(1, { text: 'verified user can relay by default' }), f.env, {});
+    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 1);
+    await panel.send('/start');
+    await panel.tap('审批管理');
+    await panel.tap('开启白名单与审批');
+    await f.bot.handleUpdate(privateUpdate(2, { text: 'now requires approval' }), f.env, {});
+    assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'pending');
+    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 1);
+    await panel.tap('关闭白名单与审批');
+    await f.bot.handleUpdate(privateUpdate(3, { text: 'verification is enough again' }), f.env, {});
+    assert.equal(f.calls.filter(c => c.method === 'copyMessage').length, 2);
+    assert.equal((await f.bot.getUser('42', f.env)).admission_state, 'pending');
+});
+
+test('contact review off does not waive verification or private message rate limits for allowlisted IDs', async t => {
+    const f = await fixture(t, { defaultAdmission: true, now: () => 100_000 });
+    await f.bot.updUser('42', { user_state: 'new', admission_state: 'allowlisted' }, f.env);
+    await f.bot.handleUpdate(privateUpdate(1, { text: 'still needs verification' }), f.env, {});
+    assert(!f.calls.some(c => c.method === 'copyMessage'));
+    await f.bot.updUser('42', { user_state: 'verified' }, f.env);
+    for (let id = 2; id <= 8; id++) {
+        await f.instance().handleUpdate(privateUpdate(id, { text: 'verify the limit' }), f.env, {});
+    }
+    assert.deepEqual(f.calls.filter(c => c.method === 'copyMessage').map(c => c.body.message_id), [2, 3, 4, 5, 6]);
+});
+
+test('integration: the rate-limit panel shows active restrictions and toggles only rate limiting', async t => {
+    let now = 100_000;
+    const f = await fixture(t, { defaultAdmission: true, now: () => now });
+    for (let id = 1; id <= 7; id++) {
+        await f.bot.handleUpdate(privateUpdate(id, { text: 'counted message' }), f.env, {});
+    }
+    const panel = admissionPanel(f);
+    await panel.send('/start');
+    await panel.tap('限流管理');
+    assert.match(panel.render().body.text, /私聊用户.*42/);
+    assert.match(panel.render().body.text, /<code>\/reset<\/code>/);
+    await panel.tap('关闭限流');
+    await f.bot.handleUpdate(privateUpdate(8, { text: 'no longer rate limited' }), f.env, {});
+    assert(f.calls.some(c => c.method === 'copyMessage' && c.body.message_id === 8));
+    await panel.tap('开启限流');
+    await f.bot.handleUpdate(privateUpdate(9, { text: 'rate limiting restored' }), f.env, {});
+    assert(!f.calls.some(c => c.method === 'copyMessage' && c.body.message_id === 9));
+    now += 2000;
+    await panel.tap('刷新');
+    assert.match(panel.render().body.text, /私聊用户.*42.*已解除/);
+});
+
+test('integration: admin panel input prompts format only commands as inline code', async t => {
+    const f = await fixture(t);
+    const panel = admissionPanel(f);
+    await panel.send('/start');
+    await panel.tap('🤖 自动回复');
+    await panel.tap('➕ 添加');
+    const prompt = f.calls.findLast(c => c.method === 'editMessageText');
+    assert.equal(prompt.body.parse_mode, 'HTML');
+    assert.deepEqual(prompt.body.text.match(/<code>.*?<\/code>/g), ['<code>/cancel</code>']);
+});
+
+test('integration: reset does not clear a web limit, but disabling rate limits stops enforcement', async t => {
+    const f = await fixture(t, { defaultAdmission: true, now: () => 120_000 });
+    const token = signedInitData(42, 120_000);
+    const submit = () => f.instance().worker.fetch(new Request('https://test.invalid/submit_token', {
+        method: 'POST', headers: { 'CF-Connecting-IP': '192.0.2.1' },
+        body: JSON.stringify({ initData: token })
+    }), f.env, {});
+    for (let i = 0; i < 10; i++) assert.equal((await submit()).status, 400);
+    assert.equal((await submit()).status, 429);
+    const panel = admissionPanel(f);
+    await panel.send('/reset 42');
+    assert.equal((await submit()).status, 429);
+    await panel.send('/start');
+    await panel.tap('限流管理');
+    assert.match(panel.render().body.text, /网页验证用户.*42/);
+    await panel.tap('关闭限流');
+    assert.equal((await submit()).status, 400);
 });
