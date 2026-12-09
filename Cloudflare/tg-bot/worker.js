@@ -910,7 +910,8 @@ const REVIEW_TOPIC_KEY = 'review_topic_id';
 const REVIEW_LEASE_MS = 180000;
 const REVIEW_BATCH_SIZE = 4;
 const REVIEW_CARD_VERSION = 1;
-const REVIEW_PREVIEW_SIZE = 3;
+const REVIEW_PREVIEW_SIZE = 5;
+const REVIEW_PREVIEW_SNIPPET_LEN = 200;
 const PENDING_CONTACT_HINT = "你现在就可以发送消息，审批通过后会按顺序转发给对方。";
 
 function isQueuedContactMessage(msg) {
@@ -966,6 +967,41 @@ async function getReviewTopic(env, create = false) {
     }
 }
 
+function buildReviewCardBody(id, row, total, env) {
+    const requested = new Date(row.admission_requested_at).toLocaleString('zh-CN', {
+        timeZone: 'Asia/Shanghai', hour12: false
+    });
+    return {
+        chat_id: env.ADMIN_GROUP_ID,
+        text: `📥 联系申请\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`,
+        link_preview_options: { is_disabled: true },
+        reply_markup: { inline_keyboard: [[
+            { text: "预览消息", callback_data: `reviewcard:preview:${id}:${row.admission_requested_at}` },
+            { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` },
+            { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` }
+        ]] }
+    };
+}
+
+function buildReviewPreviewBody(id, row, previewRows, env) {
+    const total = row.review_queue_count ?? previewRows.length;
+    const header = `📥 联系申请 · 消息预览\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n待转发：${total} 条`;
+    const body = previewRows.length
+        ? `最近待转发消息：\n${formatReviewPreviewLines(previewRows).join("\n")}`
+        : "暂无可预览的待转发消息。";
+    const fullText = `${header}\n\n${body}`;
+    return {
+        chat_id: env.ADMIN_GROUP_ID,
+        text: fullText.length > 3900 ? `${fullText.slice(0, 3899).toWellFormed()}…` : fullText,
+        link_preview_options: { is_disabled: true },
+        reply_markup: { inline_keyboard: [[
+            { text: "返回审批", callback_data: `reviewcard:back:${id}:${row.admission_requested_at}` },
+            { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` },
+            { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` }
+        ]] }
+    };
+}
+
 async function refreshReviewCard(id, env) {
     const db = env.TG_BOT_DB;
     const now = Date.now();
@@ -987,19 +1023,7 @@ async function refreshReviewCard(id, env) {
         let total = row.review_queue_count;
         for (let pass = 0; pass < 2; pass++) {
             if (cardId && shownCount === total && version === REVIEW_CARD_VERSION) return;
-            const requested = new Date(row.admission_requested_at).toLocaleString('zh-CN', {
-                timeZone: 'Asia/Shanghai', hour12: false
-            });
-            const body = {
-                chat_id: env.ADMIN_GROUP_ID,
-                text: `📥 联系申请\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`,
-                link_preview_options: { is_disabled: true },
-                reply_markup: { inline_keyboard: [[
-                    { text: "预览消息", callback_data: `reviewcard:preview:${id}:${row.admission_requested_at}` },
-                    { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` },
-                    { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` }
-                ]] }
-            };
+            const body = buildReviewCardBody(id, row, total, env);
             if (cardId) {
                 try {
                     await api(env.BOT_TOKEN, "editMessageText", { ...body, message_id: cardId });
@@ -1039,17 +1063,17 @@ async function refreshReviewCard(id, env) {
     }
 }
 
-async function finishAdmissionDecision(action, id, env) {
+async function finishAdmissionDecision(action, id, env, reviewCard = null) {
     await Promise.all([
         notifyAdmissionDecision(action, id, env),
-        (action === 'approve' || action === 'reject') && settleReviewCard(action, id, env)
+        (action === 'approve' || action === 'reject') && settleReviewCard(action, id, env, reviewCard)
             .catch(error => console.warn("Review card status update failed:", error.message)),
         (action === 'approve' || action === 'add') && drainAdmissionQueue(id, env)
     ]);
 }
 
-async function settleReviewCard(action, id, env) {
-    const row = await env.TG_BOT_DB.prepare(
+async function settleReviewCard(action, id, env, reviewCard = null) {
+    const row = reviewCard?.review_card_id ? reviewCard : await env.TG_BOT_DB.prepare(
         "SELECT admission_profile, review_card_id FROM users WHERE user_id=? AND admission_state=?"
     ).bind(id, action === 'approve' ? 'approved' : 'rejected').first();
     if (!row?.review_card_id) return;
@@ -1060,16 +1084,8 @@ async function settleReviewCard(action, id, env) {
     });
 }
 
-async function reviewMessagePreview(id, cardId, revision, env) {
-    const { results } = await env.TG_BOT_DB.prepare(`
-        SELECT payload FROM admission_queue
-        JOIN users USING (user_id)
-        WHERE user_id=? AND review_card_id=? AND admission_requested_at=? AND admission_state='pending'
-            AND failed_at IS NULL
-        ORDER BY message_id DESC LIMIT ?
-    `).bind(id, cardId, revision, REVIEW_PREVIEW_SIZE).all();
-    if (!results.length) return "暂无可预览的待转发消息。";
-    const lines = results.reverse().map(({ payload }, index) => {
+function formatReviewPreviewLines(results) {
+    return results.slice().reverse().map(({ payload }, index) => {
         const msg = safeParse(payload);
         const kind = [
             ['photo', '图片'], ['video', '视频'], ['document', '文件'], ['animation', '动图'],
@@ -1078,33 +1094,64 @@ async function reviewMessagePreview(id, cardId, revision, env) {
         ].find(([field]) => msg[field])?.[1];
         const content = String(msg.text || msg.caption || "")
             .replace(/[\u202A-\u202E\u2066-\u2069]/g, "").replace(/\s+/g, " ").trim();
-        const snippet = content.length > 42 ? `${content.slice(0, 41).toWellFormed()}…` : content;
+        const snippet = content.length > REVIEW_PREVIEW_SNIPPET_LEN
+            ? `${content.slice(0, REVIEW_PREVIEW_SNIPPET_LEN - 1).toWellFormed()}…` : content;
         return `${index + 1}. ${[kind && `[${kind}]`, snippet].filter(Boolean).join(" ") || "[其他消息]"}`;
     });
-    return ["最近待转发消息", ...lines].join("\n");
 }
 
 async function handleReviewCardCallback(cb, env) {
     const [, action, id, revision] = cb.data.split(':');
     const msg = cb.message;
-    const topic = await getReviewTopic(env);
-    const answer = (text, show_alert = false) => api(env.BOT_TOKEN, "answerCallbackQuery", {
-        callback_query_id: cb.id, text, show_alert
+    const answer = (text = "", show_alert = false) => api(env.BOT_TOKEN, "answerCallbackQuery", {
+        callback_query_id: cb.id, ...(text ? { text } : {}), show_alert
     });
-    if (!topic || !msg || String(msg.chat.id) !== String(env.ADMIN_GROUP_ID) || msg.message_thread_id !== topic ||
-        !(await isPrimaryAdmin(cb.from.id, env))) return answer("无审批权限。", true);
-    if (!['preview', 'approve', 'reject'].includes(action) || !/^[1-9]\d{0,15}$/.test(id || '') ||
+    if (!msg || String(msg.chat.id) !== String(env.ADMIN_GROUP_ID) || !(await isPrimaryAdmin(cb.from.id, env))) {
+        return answer("无审批权限。", true);
+    }
+    if (!['preview', 'back', 'approve', 'reject'].includes(action) || !/^[1-9]\d{0,15}$/.test(id || '') ||
         !/^\d{1,15}$/.test(revision || '')) return answer("审批卡已失效。", true);
-    const card = await env.TG_BOT_DB.prepare(`
-        SELECT review_card_id FROM users WHERE user_id=? AND admission_state='pending' AND admission_requested_at=?
-    `).bind(id, Number(revision)).first();
+
+    const db = env.TG_BOT_DB;
+    const rev = Number(revision);
+    const queries = [
+        db.prepare("SELECT value FROM config WHERE key=?").bind(REVIEW_TOPIC_KEY),
+        db.prepare(`
+            SELECT admission_profile, admission_requested_at, review_card_id, review_queue_count
+            FROM users WHERE user_id=? AND admission_state='pending' AND admission_requested_at=?
+        `).bind(id, rev)
+    ];
+    if (action === 'preview') {
+        queries.push(db.prepare(`
+            SELECT payload FROM admission_queue
+            WHERE user_id=? AND failed_at IS NULL
+            ORDER BY message_id DESC LIMIT ?
+        `).bind(id, REVIEW_PREVIEW_SIZE));
+    }
+    const batchResults = await db.batch(queries);
+    const topicVal = batchResults[0]?.results?.[0]?.value || '';
+    const topic = /^[1-9]\d*$/.test(topicVal) ? Number(topicVal) : null;
+    if (!topic || msg.message_thread_id !== topic) return answer("无审批权限。", true);
+
+    const card = batchResults[1]?.results?.[0] || null;
     if (card?.review_card_id !== msg.message_id) return answer("审批卡已失效。", true);
-    if (action === 'preview') return answer(await reviewMessagePreview(id, msg.message_id, Number(revision), env), true);
-    const changed = await changeAdmission(action, id, env, Number(revision));
+
+    if (action === 'preview' || action === 'back') {
+        const body = action === 'preview'
+            ? buildReviewPreviewBody(id, card, batchResults[2]?.results || [], env)
+            : buildReviewCardBody(id, card, card.review_queue_count ?? 0, env);
+        return Promise.all([
+            answer().catch(error => console.warn("Review card acknowledgement failed:", error.message)),
+            api(env.BOT_TOKEN, "editMessageText", { ...body, message_id: msg.message_id })
+                .catch(error => { if (!isMessageNotModified(error)) throw error; })
+        ]);
+    }
+
+    const changed = await changeAdmission(action, id, env, rev);
     return Promise.all([
         answer(changed ? "已处理。" : "申请状态已变化或当前无法操作。")
             .catch(error => console.warn("Review card acknowledgement failed:", error.message)),
-        changed && finishAdmissionDecision(action, id, env)
+        changed && finishAdmissionDecision(action, id, env, card)
     ]);
 }
 
@@ -1129,15 +1176,21 @@ async function drainAdmissionQueue(id, env) {
                 AND COALESCE(users.is_blocked, 0)=0 AND COALESCE(users.is_muted, 0)=0
             ORDER BY queue.message_id LIMIT 1
         `);
+        let cardEnsured = false;
         for (let i = 0; i < REVIEW_BATCH_SIZE; i++) {
             const row = await nextMessage.bind(id, lease).first();
             if (!row) break;
             const { queued_message_id: messageId, payload, topic_message_id: mappedId, ...storedUser } = row;
             const user = hydrateUser(storedUser);
+            let dequeued = false;
             if (!mappedId) {
                 const msg = JSON.parse(payload);
                 try {
-                    if (await passesMessageFilters(msg, user, env)) await relayToTopic(msg, user, env, true);
+                    if (await passesMessageFilters(msg, user, env)) {
+                        await relayToTopic(msg, user, env, true, cardEnsured);
+                        cardEnsured = !!(user.topic_id && user.user_info?.card_msg_id);
+                        dequeued = true;
+                    }
                 } catch (error) {
                     if (!/message (to copy not found|can.t be copied)|wrong (file identifier|remote file)|file reference expired/i.test(error.message)) throw error;
                     await db.prepare("UPDATE admission_queue SET failed_at=? WHERE user_id=? AND message_id=?")
@@ -1149,8 +1202,10 @@ async function drainAdmissionQueue(id, env) {
                     continue;
                 }
             }
-            await db.prepare("DELETE FROM admission_queue WHERE user_id=? AND message_id=?")
-                .bind(id, messageId).run();
+            if (!dequeued) {
+                await db.prepare("DELETE FROM admission_queue WHERE user_id=? AND message_id=?")
+                    .bind(id, messageId).run();
+            }
         }
     } catch (error) {
         console.warn("Queued contact message pending retry:", error.message);
@@ -1512,12 +1567,14 @@ async function releaseCardLock(env, uid, lockAt) {
 }
 
 // --- 核心：消息转发与话题流控引擎 ---
-async function relayToTopic(msg, u, env, queued = false) {
+async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false) {
     const uMeta = getUMeta(msg.from, u, msg.date), uid = u.user_id;
     let tid = u.topic_id;
+    let prefetchedPhoto;
+    let createdTopicCardLock = null;
 
-    // 1. 动态检测并同步用户基础标识信息变更
-    if (u.user_info.name !== uMeta.name || u.user_info.username !== uMeta.username) {
+    // 1. 已有话题时动态检测并同步用户基础标识信息变更
+    if (tid && (u.user_info.name !== uMeta.name || u.user_info.username !== uMeta.username)) {
         await syncTopicProfile(u, msg.from, env);
     }
 
@@ -1536,28 +1593,35 @@ async function relayToTopic(msg, u, env, queued = false) {
         CACHE.user_locks[uid] = true;
         let locked = false;
         try {
-            const freshU = await getUser(uid, env);
-            if (freshU.topic_id) tid = freshU.topic_id;
-            else {
-                locked = await acquireTopicLock(env, uid);
-                if (!locked) {
-                    tid = await waitForExistingTopic(env, uid);
-                    if (!tid) {
-                        if (queued) throw new Error("用户话题正在创建");
-                        return api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "系统忙，请稍后再试" });
-                    }
+            locked = await acquireTopicLock(env, uid);
+            if (!locked) {
+                const freshU = await getUser(uid, env);
+                tid = freshU.topic_id || await waitForExistingTopic(env, uid);
+                if (!tid) {
+                    if (queued) throw new Error("用户话题正在创建");
+                    return api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "系统忙，请稍后再试" });
                 }
             }
 
             if (!tid) {
-                const t = await api(env.BOT_TOKEN, "createForumTopic", { chat_id: env.ADMIN_GROUP_ID, name: uMeta.topicName });
+                const [t, photo] = await Promise.all([
+                    api(env.BOT_TOKEN, "createForumTopic", { chat_id: env.ADMIN_GROUP_ID, name: uMeta.topicName }),
+                    fetchUserProfilePhoto(env, uid)
+                ]);
+                prefetchedPhoto = photo;
                 tid = t.message_thread_id.toString();
+                u.topic_id = tid;
+                u.user_info.name = uMeta.name;
+                u.user_info.username = uMeta.username;
                 u.user_info.card_msg_id = null;
                 u.user_info.topic_name = uMeta.topicName;
-                const dummy = await api(env.BOT_TOKEN, "sendMessage", { chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, text: "✨ 正在加载用户资料...", disable_notification: true });
-                u.user_info.dummy_msg_id = dummy.message_id;
-                await updUser(uid, { topic_id: tid, topic_creating: false, topic_lock_at: null, user_info: u.user_info,
-                    card_info: { card_msg_id: null, card_type: null, dummy_msg_id: dummy.message_id } }, env);
+                createdTopicCardLock = Date.now();
+                await updUser(uid, {
+                    topic_id: tid, topic_creating: false, topic_lock_at: null,
+                    card_creating: true, card_lock_at: createdTopicCardLock,
+                    user_info: u.user_info,
+                    card_info: { card_msg_id: null, card_type: null, dummy_msg_id: null }
+                }, env);
             }
         } catch (e) {
             console.error("Topic Creation Failed:", e);
@@ -1571,7 +1635,32 @@ async function relayToTopic(msg, u, env, queued = false) {
 
     try {
         // 资料卡片必须先落到话题里，后续用户消息才不会把卡片顶到下面。
-        await ensureInfoCardBeforeRelay(env, u, msg.from, tid, msg.date);
+        let pinTask = null;
+        if (createdTopicCardLock !== null) {
+            try {
+                const joinDate = u.user_info.join_date || msg.date || (Date.now() / 1000);
+                const cardId = await sendInfoCardToTopic(env, u, msg.from, tid, joinDate, prefetchedPhoto);
+                if (!cardId) throw new Error("资料卡创建失败");
+                await updUser(uid, {
+                    card_creating: false, card_lock_at: null,
+                    card_info: { card_msg_id: cardId, card_type: u.user_info.card_type, join_date: joinDate }
+                }, env);
+                u.user_info.card_msg_id = cardId;
+                u.user_info.join_date = joinDate;
+                createdTopicCardLock = null;
+                pinTask = api(env.BOT_TOKEN, "pinChatMessage", {
+                    chat_id: env.ADMIN_GROUP_ID, message_id: cardId, message_thread_id: tid
+                }).catch(() => {});
+            } catch (cardErr) {
+                if (createdTopicCardLock !== null) {
+                    await releaseCardLock(env, uid, createdTopicCardLock).catch(() => {});
+                    createdTopicCardLock = null;
+                }
+                throw cardErr;
+            }
+        } else if (!(queued && skipCardRefresh && u.user_info?.card_msg_id)) {
+            await ensureInfoCardBeforeRelay(env, u, msg.from, tid, msg.date);
+        }
 
         let forwardedMsg;
         const rawText = msg.text || "";
@@ -1586,45 +1675,49 @@ async function relayToTopic(msg, u, env, queued = false) {
             }
         }
 
-        // 特殊引用语法降级渲染支持
-        if (rawText && (rawText.startsWith('>') || rawText.startsWith('》') || rawText.startsWith('&gt;'))) {
-            let cleanText = rawText.replace(/^[>》]\s?/, '').replace(/^&gt;\s?/, '');
-            cleanText = escape(cleanText);
+        try {
+            // 特殊引用语法降级渲染支持
+            if (rawText && (rawText.startsWith('>') || rawText.startsWith('》') || rawText.startsWith('&gt;'))) {
+                let cleanText = rawText.replace(/^[>》]\s?/, '').replace(/^&gt;\s?/, '');
+                cleanText = escape(cleanText);
 
-            const customHtml = `<blockquote>${cleanText}</blockquote>`;
+                const customHtml = `<blockquote>${cleanText}</blockquote>`;
 
-            forwardedMsg = await api(env.BOT_TOKEN, "sendMessage", {
-                chat_id: env.ADMIN_GROUP_ID,
-                message_thread_id: tid,
-                text: customHtml,
-                parse_mode: "HTML",
-                reply_to_message_id: topicReplyToMsgId
-            }, 0, !queued);
-        } else if (queued) {
-            forwardedMsg = await deliverAdminMessageToUser(msg, env.ADMIN_GROUP_ID, topicReplyToMsgId, env, tid);
-        } else {
-            // 标准转发处理：统一使用 copyMessage 以支持引用关系
-            try {
-                const copyParams = {
+                forwardedMsg = await api(env.BOT_TOKEN, "sendMessage", {
                     chat_id: env.ADMIN_GROUP_ID,
-                    from_chat_id: uid,
-                    message_id: msg.message_id,
-                    message_thread_id: tid
-                };
-                if (topicReplyToMsgId) {
-                    copyParams.reply_to_message_id = topicReplyToMsgId;
+                    message_thread_id: tid,
+                    text: customHtml,
+                    parse_mode: "HTML",
+                    reply_to_message_id: topicReplyToMsgId
+                }, 0, !queued);
+            } else if (queued) {
+                forwardedMsg = await deliverAdminMessageToUser(msg, env.ADMIN_GROUP_ID, topicReplyToMsgId, env, tid);
+            } else {
+                // 标准转发处理：统一使用 copyMessage 以支持引用关系
+                try {
+                    const copyParams = {
+                        chat_id: env.ADMIN_GROUP_ID,
+                        from_chat_id: uid,
+                        message_id: msg.message_id,
+                        message_thread_id: tid
+                    };
+                    if (topicReplyToMsgId) {
+                        copyParams.reply_to_message_id = topicReplyToMsgId;
+                    }
+                    forwardedMsg = await api(env.BOT_TOKEN, "copyMessage", copyParams);
+                } catch(fwdErr) {
+                    console.log("copyMessage failed, trying forwardMessage:", fwdErr.message);
+                    // forwardMessage 不支持 reply_to_message_id，只能作为备选
+                    forwardedMsg = await api(env.BOT_TOKEN, "forwardMessage", {
+                        chat_id: env.ADMIN_GROUP_ID,
+                        from_chat_id: uid,
+                        message_id: msg.message_id,
+                        message_thread_id: tid
+                    });
                 }
-                forwardedMsg = await api(env.BOT_TOKEN, "copyMessage", copyParams);
-            } catch(fwdErr) {
-                console.log("copyMessage failed, trying forwardMessage:", fwdErr.message);
-                // forwardMessage 不支持 reply_to_message_id，只能作为备选
-                forwardedMsg = await api(env.BOT_TOKEN, "forwardMessage", {
-                    chat_id: env.ADMIN_GROUP_ID,
-                    from_chat_id: uid,
-                    message_id: msg.message_id,
-                    message_thread_id: tid
-                });
             }
+        } finally {
+            if (pinTask) await pinTask;
         }
 
         // ---------------------------------------------------------------------
@@ -1633,26 +1726,34 @@ async function relayToTopic(msg, u, env, queued = false) {
         // 原逻辑: api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "✅ 已送达", ... }).catch(()=>{});
         // ---------------------------------------------------------------------
 
-        // 构建映射关联池，支撑双向回复寻址
+        if (queued && !forwardedMsg?.message_id) throw new Error("排队消息未确认转发");
+
+        // 构建映射关联池与下游备份并发落盘
+        const postTasks = [];
         if (forwardedMsg && forwardedMsg.message_id) {
             const storeText = msg.text || msg.caption || "[Media]";
             const query = "INSERT OR REPLACE INTO messages (user_id, message_id, text, date, topic_message_id) VALUES (?,?,?,?,?)";
             const values = [uid, msg.message_id.toString(), storeText, queued ? Math.floor(Date.now() / 1000) : msg.date,
                 forwardedMsg.message_id.toString()];
-            if (queued) await env.TG_BOT_DB.prepare(query).bind(...values).run();
-            else await sql(env, query, values);
+            if (queued) {
+                postTasks.push(env.TG_BOT_DB.batch([
+                    env.TG_BOT_DB.prepare(query).bind(...values),
+                    env.TG_BOT_DB.prepare("DELETE FROM admission_queue WHERE user_id=? AND message_id=?").bind(uid, msg.message_id)
+                ]));
+            } else {
+                postTasks.push(sql(env, query, values));
+            }
         }
 
-        if (queued && !forwardedMsg?.message_id) throw new Error("排队消息未确认转发");
-
         // 下游归档链路：数据备份
-        await handleBackup(msg, uMeta, env);
+        postTasks.push(handleBackup(msg, uMeta, env));
+        await Promise.all(postTasks);
 
     } catch (e) {
         console.error("Relay Failed:", e);
         if (queued && !isTopicMissing(e)) throw e;
         if (isTopicMissing(e)) {
-            await updUser(uid, { topic_id: null, topic_creating: false, topic_lock_at: null }, env); u.topic_id = null; if (queued) throw e;
+            await updUser(uid, { topic_id: null, topic_creating: false, topic_lock_at: null, card_creating: false, card_lock_at: null }, env); u.topic_id = null; if (queued) throw e;
             return relayToTopic(msg, u, env);
         } else {
             await api(env.BOT_TOKEN, "sendMessage", { chat_id: uid, text: "❌ 发送失败，系统异常" });
@@ -1740,8 +1841,18 @@ async function updateInfoCardInPlace(env, u, tgUser, date) {
     return null;
 }
 
+async function fetchUserProfilePhoto(env, uid) {
+    try {
+        const photos = await api(env.BOT_TOKEN, "getUserProfilePhotos", { user_id: uid, limit: 1 });
+        if (photos && photos.photos && photos.photos.length > 0) {
+            return photos.photos[0][photos.photos[0].length - 1].file_id;
+        }
+    } catch (e) {}
+    return null;
+}
+
 // --- 核心：发送用户信息复合卡片 ---
-async function sendInfoCardToTopic(env, u, tgUser, tid, date) {
+async function sendInfoCardToTopic(env, u, tgUser, tid, date, prefetchedPhoto = undefined) {
     const meta = getUMeta(tgUser, u, date || (Date.now()/1000));
     // Telegram 发消息没有幂等键：超时/断网/5xx 时可能已发送，不盲目重试建卡。
     const sendCard = async (method, body) => {
@@ -1749,15 +1860,8 @@ async function sendInfoCardToTopic(env, u, tgUser, tid, date) {
         u.user_info.card_type = method === 'sendPhoto' ? 'photo' : 'text';
         return result;
     };
-    let bestPhoto = null;
-
     // 1. [容错防护] 非阻塞尝试获取目标用户头像
-    try {
-        const photos = await api(env.BOT_TOKEN, "getUserProfilePhotos", { user_id: u.user_id, limit: 1 });
-        if (photos && photos.photos && photos.photos.length > 0) {
-            bestPhoto = photos.photos[0][photos.photos[0].length - 1].file_id;
-        }
-    } catch (e) {}
+    const bestPhoto = prefetchedPhoto !== undefined ? prefetchedPhoto : await fetchUserProfilePhoto(env, u.user_id);
 
     try {
         let cardMsg;
@@ -2860,7 +2964,7 @@ async function getAdminSets(env) {
     return CACHE.admin;
 }
 
-const isPrimaryAdmin = async (id, e) => (await getAdminSets(e)).primary.has(id.toString());
+const isPrimaryAdmin = async (id, e) => parseIdsToSet(e.ADMIN_IDS || "").has(id.toString());
 const isAuthAdmin = async (id, e) => (await getAdminSets(e)).auth.has(id.toString());
 
 function parseDelCommand(raw) {
