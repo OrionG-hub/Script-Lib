@@ -93,12 +93,15 @@ export default {
             if (req.method === "POST" && url.pathname !== "/submit_token" && !isTelegramWebhook(req, env)) {
                 return new Response("Forbidden", { status: 403 });
             }
+            // GET 根路径健康检查无需访问 D1
+            if (req.method === "GET" && url.pathname === "/") {
+                return new Response("Bot v3.68 Active", { status: 200 });
+            }
             await dbInit(env);
 
-            // GET 请求处理：验证页面加载或连通性测试
+            // GET 请求处理：验证页面加载
             if (req.method === "GET") {
                 if (url.pathname === "/verify") return handleVerifyPage(url, env);
-                if (url.pathname === "/") return new Response("Bot v3.68 Active", { status: 200 });
             }
             // POST 请求处理：Telegram Webhook 核心逻辑接收端
             if (req.method === "POST") {
@@ -258,20 +261,28 @@ async function dbInit(env) {
     return migrationPromise;
 }
 
+const SCHEMA_MIGRATION_KEY = 'migration:schema_v2';
+
 async function migrateDb(env) {
-    await env.TG_BOT_DB.batch([
-        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT)`),
-        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, user_state TEXT DEFAULT 'new', is_blocked INTEGER DEFAULT 0, is_muted INTEGER DEFAULT 0, block_count INTEGER DEFAULT 0, first_message_sent INTEGER DEFAULT 0, topic_id TEXT, topic_creating INTEGER DEFAULT 0, topic_lock_at INTEGER, card_creating INTEGER DEFAULT 0, card_lock_at INTEGER, user_info_json TEXT, updated_at INTEGER)`),
-        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS messages (user_id TEXT, message_id TEXT, text TEXT, date INTEGER, topic_message_id TEXT, PRIMARY KEY (user_id, message_id))`),
-        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS processed_updates (update_id TEXT PRIMARY KEY, processed_at INTEGER NOT NULL)`),
-        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS qa_history (
+    const db = env.TG_BOT_DB;
+    try {
+        const done = await db.prepare("SELECT value FROM config WHERE key=?").bind(SCHEMA_MIGRATION_KEY).first();
+        if (done?.value === '1') return;
+    } catch {}
+
+    await db.batch([
+        db.prepare(`CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT)`),
+        db.prepare(`CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, user_state TEXT DEFAULT 'new', is_blocked INTEGER DEFAULT 0, is_muted INTEGER DEFAULT 0, block_count INTEGER DEFAULT 0, first_message_sent INTEGER DEFAULT 0, topic_id TEXT, topic_creating INTEGER DEFAULT 0, topic_lock_at INTEGER, card_creating INTEGER DEFAULT 0, card_lock_at INTEGER, user_info_json TEXT, updated_at INTEGER)`),
+        db.prepare(`CREATE TABLE IF NOT EXISTS messages (user_id TEXT, message_id TEXT, text TEXT, date INTEGER, topic_message_id TEXT, PRIMARY KEY (user_id, message_id))`),
+        db.prepare(`CREATE TABLE IF NOT EXISTS processed_updates (update_id TEXT PRIMARY KEY, processed_at INTEGER NOT NULL)`),
+        db.prepare(`CREATE TABLE IF NOT EXISTS qa_history (
             user_id TEXT NOT NULL, expression TEXT NOT NULL, PRIMARY KEY (user_id, expression)
         )`),
-        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS admission_queue (
+        db.prepare(`CREATE TABLE IF NOT EXISTS admission_queue (
             user_id TEXT NOT NULL, message_id INTEGER NOT NULL, payload TEXT NOT NULL, failed_at INTEGER,
             PRIMARY KEY (user_id, message_id)
         )`),
-        env.TG_BOT_DB.prepare(`CREATE TABLE IF NOT EXISTS rate_limits (bucket_key TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, count INTEGER NOT NULL, limited INTEGER NOT NULL DEFAULT 0)`)
+        db.prepare(`CREATE TABLE IF NOT EXISTS rate_limits (bucket_key TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, count INTEGER NOT NULL, limited INTEGER NOT NULL DEFAULT 0)`)
     ]);
     await ensureColumn(env, "users", "is_muted", "INTEGER DEFAULT 0");
     await ensureColumn(env, "users", "topic_creating", "INTEGER DEFAULT 0");
@@ -282,7 +293,6 @@ async function migrateDb(env) {
     await ensureColumn(env, "users", "qa_question", "TEXT");
     await ensureColumn(env, "users", "qa_wrong_at", "TEXT");
     await ensureColumn(env, "users", "qa_locked_until", "INTEGER NOT NULL DEFAULT 0");
-    await safeDbRun(env, "CREATE INDEX IF NOT EXISTS idx_users_qa_locked_until ON users(qa_locked_until)");
     await ensureColumn(env, "users", "admission_state", "TEXT NOT NULL DEFAULT 'none'");
     await ensureColumn(env, "users", "admission_profile", "TEXT");
     await ensureColumn(env, "users", "admission_requested_at", "INTEGER");
@@ -293,21 +303,25 @@ async function migrateDb(env) {
     await ensureColumn(env, "users", "review_card_lease", "INTEGER");
     await ensureColumn(env, "users", "review_drain_lease", "INTEGER");
     await ensureColumn(env, "users", "review_drain_at", "INTEGER");
-    await env.TG_BOT_DB.prepare(`
-        CREATE TRIGGER IF NOT EXISTS admission_reject_clear AFTER UPDATE OF admission_state ON users
-        WHEN OLD.admission_state='pending' AND NEW.admission_state='rejected'
-        BEGIN DELETE FROM admission_queue WHERE user_id=NEW.user_id; END
-    `).run();
-    await migrateReviewQueueCounts(env);
     await ensureColumn(env, "messages", "topic_message_id", "TEXT");
     await ensureColumn(env, "processed_updates", "processed_at", "INTEGER DEFAULT 0");
     await ensureColumn(env, "rate_limits", "limited", "INTEGER NOT NULL DEFAULT 0");
-    await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_users_topic_id ON users(topic_id)`);
-    await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date)`);
-    await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_messages_topic_message_id ON messages(topic_message_id)`);
-    await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_processed_updates_time ON processed_updates(processed_at)`);
-    await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_rate_limits_expires ON rate_limits(expires_at)`);
-    await safeDbRun(env, `CREATE INDEX IF NOT EXISTS idx_users_admission ON users(admission_state, admission_requested_at, user_id)`);
+    await db.batch([
+        db.prepare(`
+            CREATE TRIGGER IF NOT EXISTS admission_reject_clear AFTER UPDATE OF admission_state ON users
+            WHEN OLD.admission_state='pending' AND NEW.admission_state='rejected'
+            BEGIN DELETE FROM admission_queue WHERE user_id=NEW.user_id; END
+        `),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_users_qa_locked_until ON users(qa_locked_until)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_users_topic_id ON users(topic_id)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_topic_message_id ON messages(topic_message_id)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_processed_updates_time ON processed_updates(processed_at)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_rate_limits_expires ON rate_limits(expires_at)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_users_admission ON users(admission_state, admission_requested_at, user_id)")
+    ]);
+    await migrateReviewQueueCounts(env);
+    await db.prepare("INSERT OR REPLACE INTO config (key, value) VALUES (?, '1')").bind(SCHEMA_MIGRATION_KEY).run();
 }
 
 async function migrateReviewQueueCounts(env) {
@@ -2096,7 +2110,18 @@ async function deliverAdminMessageToUser(msg, uid, replyToMsgId, env, threadId) 
 async function handleAdminReply(msg, env) {
     if (!msg.message_thread_id || msg.from.is_bot || !(await isAuthAdmin(msg.from.id, env))) return;
 
-    const stateStr = await getCfg(`admin_state:${msg.from.id}`, env);
+    const topicIdStr = msg.message_thread_id.toString();
+    const db = env.TG_BOT_DB;
+    const queries = [
+        db.prepare("SELECT value FROM config WHERE key=?").bind(`admin_state:${msg.from.id}`),
+        db.prepare("SELECT * FROM users WHERE topic_id = ?").bind(topicIdStr)
+    ];
+    if (msg.reply_to_message) {
+        queries.push(db.prepare("SELECT message_id FROM messages WHERE topic_message_id = ?")
+            .bind(msg.reply_to_message.message_id.toString()));
+    }
+    const batchResults = await db.batch(queries);
+    const stateStr = batchResults[0]?.results?.[0]?.value || "";
     if (stateStr) {
         const state = safeParse(stateStr);
         if (state.action === 'input_note') {
@@ -2105,29 +2130,18 @@ async function handleAdminReply(msg, env) {
             if (msg.text === '/clear' || msg.text === '清除') delete u.user_info.note;
             else u.user_info.note = msg.text;
             const mockTgUser = { id: targetUid, username: u.user_info.username || "", first_name: u.user_info.name || "(未获取)", last_name: "" };
-            const newMeta = getUMeta(mockTgUser, u, u.user_info.join_date || (Date.now()/1000));
-            // 更新带有新附注的资料实体卡片
-            if (u.topic_id && u.user_info.card_msg_id) {
-                try {
-                    await api(env.BOT_TOKEN, "editMessageCaption", { chat_id: env.ADMIN_GROUP_ID, message_id: u.user_info.card_msg_id, caption: newMeta.card, parse_mode: "HTML", reply_markup: getBtns(targetUid, u.is_blocked, newMeta.username, u.is_muted) });
-                } catch (e) {
-                    try { await api(env.BOT_TOKEN, "editMessageText", { chat_id: env.ADMIN_GROUP_ID, message_id: u.user_info.card_msg_id, text: newMeta.card, parse_mode: "HTML", reply_markup: getBtns(targetUid, u.is_blocked, newMeta.username, u.is_muted) }); } catch(e2) {}
-                }
-            }
-            await updUser(targetUid, { user_info: u.user_info }, env);
-            await deleteCfg(`admin_state:${msg.from.id}`, env);
-            return api(env.BOT_TOKEN, "sendMessage", { chat_id: msg.chat.id, message_thread_id: msg.message_thread_id, text: `✅ 备注已更新` });
+            await Promise.all([
+                u.topic_id && u.user_info.card_msg_id ? updateInfoCardInPlace(env, u, mockTgUser, u.user_info.join_date) : null,
+                updUser(targetUid, { user_info: u.user_info }, env),
+                deleteCfg(`admin_state:${msg.from.id}`, env),
+                api(env.BOT_TOKEN, "sendMessage", { chat_id: msg.chat.id, message_thread_id: msg.message_thread_id, text: `✅ 备注已更新` })
+            ]);
+            return;
         }
     }
 
-    const topicIdStr = msg.message_thread_id.toString();
-    console.log(`Admin reply debug: topic_id=${topicIdStr}, admin_msg_id=${msg.message_id}`);
-
-    const userRef = await sql(env, "SELECT user_id FROM users WHERE topic_id = ?", topicIdStr, 'first');
-    console.log(`Admin reply debug: userRef=`, userRef);
-
-    const uid = userRef?.user_id;
-    if (!uid) {
+    const userRow = batchResults[1]?.results?.[0];
+    if (!userRow?.user_id) {
         console.error(`Admin reply failed: No user found for topic_id=${topicIdStr}`);
         return api(env.BOT_TOKEN, "sendMessage", {
             chat_id: msg.chat.id,
@@ -2136,10 +2150,8 @@ async function handleAdminReply(msg, env) {
         });
     }
 
-    // 检查用户状态
-    const u = await getUser(uid, env);
-    console.log(`Admin reply debug: user_state=${u.user_state}, is_blocked=${u.is_blocked}`);
-
+    const u = hydrateUser(userRow);
+    const uid = u.user_id;
     if (u.is_blocked) {
         return api(env.BOT_TOKEN, "sendMessage", {
             chat_id: msg.chat.id,
@@ -2148,21 +2160,10 @@ async function handleAdminReply(msg, env) {
         });
     }
 
-    let replyToMsgId = undefined;
-    if (msg.reply_to_message) {
-        const ref = await sql(env, "SELECT message_id FROM messages WHERE topic_message_id = ?", msg.reply_to_message.message_id.toString(), 'first');
-        if (ref) {
-            replyToMsgId = ref.message_id;
-            console.log(`Admin reply debug: Found reply mapping topic_msg=${msg.reply_to_message.message_id} -> user_msg=${replyToMsgId}`);
-        } else {
-            console.log(`Admin reply debug: No reply mapping found for topic_msg=${msg.reply_to_message.message_id}`);
-        }
-    }
+    const replyToMsgId = batchResults[2]?.results?.[0]?.message_id;
 
     try {
-        console.log(`Admin reply debug: Delivering message to uid=${uid}, replyToMsgId=${replyToMsgId}`);
         const sent = await deliverAdminMessageToUser(msg, uid, replyToMsgId, env);
-        console.log(`Admin reply debug: Delivery success, sent.message_id=${sent?.message_id}`);
         if (sent && sent.message_id) {
             const storeText = msg.text || msg.caption || "[Admin Message]";
             await sql(env, "INSERT OR REPLACE INTO messages (user_id, message_id, text, date, topic_message_id) VALUES (?,?,?,?,?)",
@@ -2171,13 +2172,6 @@ async function handleAdminReply(msg, env) {
         // 此处为管理员端给用户下发消息的主逻辑。根据之前的版本，管理员侧发送成功后的回执代码也已经去除
     } catch (e) {
         console.error("Admin Delivery Failed:", e);
-        console.error("Admin Delivery Failed - Error details:", {
-            message: e.message,
-            stack: e.stack,
-            uid: uid,
-            topicId: topicIdStr,
-            replyToMsgId: replyToMsgId
-        });
 
         // 检测用户是否屏蔽了 Bot
         const isBlocked = e.message && e.message.includes("bot was blocked by the user");
@@ -2185,29 +2179,14 @@ async function handleAdminReply(msg, env) {
         if (isBlocked) {
             // 自动标记用户为屏蔽状态
             try {
-                const u = await getUser(uid, env);
                 if (!u.user_info.bot_blocked) {
                     u.user_info.bot_blocked = true;
                     u.user_info.bot_blocked_ts = Date.now();
-                    await updUser(uid, { user_info: u.user_info }, env);
-                    console.log(`Auto-marked user ${uid} as bot_blocked`);
-
-                    // 更新用户卡片显示
-                    if (u.topic_id && u.user_info.card_msg_id) {
-                        const mockTgUser = { id: uid, username: u.user_info.username || "", first_name: u.user_info.name || "(未获取)", last_name: "" };
-                        const newMeta = getUMeta(mockTgUser, u, u.user_info.join_date || (Date.now()/1000));
-                        try {
-                            await api(env.BOT_TOKEN, "editMessageCaption", {
-                                chat_id: env.ADMIN_GROUP_ID,
-                                message_id: u.user_info.card_msg_id,
-                                caption: newMeta.card,
-                                parse_mode: "HTML",
-                                reply_markup: getBtns(uid, u.is_blocked, newMeta.username, u.is_muted)
-                            });
-                        } catch (editErr) {
-                            console.log("Failed to update card after bot_blocked detection:", editErr.message);
-                        }
-                    }
+                    const mockTgUser = { id: uid, username: u.user_info.username || "", first_name: u.user_info.name || "(未获取)", last_name: "" };
+                    await Promise.all([
+                        updUser(uid, { user_info: u.user_info }, env),
+                        u.topic_id && u.user_info.card_msg_id ? updateInfoCardInPlace(env, u, mockTgUser, u.user_info.join_date) : null
+                    ]);
                 }
             } catch (markErr) {
                 console.error("Failed to mark user as bot_blocked:", markErr);
@@ -2514,46 +2493,61 @@ async function handleCallback(cb, env) {
     if (act === 'config') {
         if (!(await isPrimaryAdmin(from.id, env))) return api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id, text: "无操作权限", show_alert: true });
 
-        await clearAdmissionDraft(from.id, env);
         if (p1 === 'rotate_mode') {
-            const currentMode = await getCfg('captcha_mode', env);
-            const isEnabled = await getBool('enable_verify', env);
+            const [currentMode, isEnabled] = await Promise.all([
+                getCfg('captcha_mode', env),
+                getBool('enable_verify', env),
+                clearAdmissionDraft(from.id, env)
+            ]);
             let nextMode = 'turnstile'; let nextEnable = 'true'; let toast = "已切换: Cloudflare";
             if (isEnabled) {
                 if (currentMode === 'turnstile') { nextMode = 'recaptcha'; toast = "已切换: Google Recaptcha"; }
                 else { nextEnable = 'false'; nextMode = currentMode; toast = "验证码功能已关闭"; }
             } else { nextMode = 'turnstile'; nextEnable = 'true'; toast = "已切换: Cloudflare"; }
-            await setCfg('captcha_mode', nextMode, env); await setCfg('enable_verify', nextEnable, env);
-            await api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id, text: toast });
-            return handleAdminConfig(msg.chat.id, msg.message_id, 'menu', 'base', null, env);
+            await Promise.all([setCfg('captcha_mode', nextMode, env), setCfg('enable_verify', nextEnable, env)]);
+            return Promise.all([
+                api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id, text: toast }),
+                handleAdminConfig(msg.chat.id, msg.message_id, 'menu', 'base', null, env)
+            ]);
         }
-        await api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id });
-        return handleAdminConfig(msg.chat.id, msg.message_id, p1, p2, p3, env);
+        return Promise.all([
+            api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id }),
+            clearAdmissionDraft(from.id, env),
+            handleAdminConfig(msg.chat.id, msg.message_id, p1, p2, p3, env)
+        ]);
     }
 
     if (msg && msg.chat.id.toString() === env.ADMIN_GROUP_ID) {
         if (!(await isAuthAdmin(from.id, env))) {
             return api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id, text: "无操作权限", show_alert: true });
         }
-        await api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id });
-        if (act === 'pin_card') await api(env.BOT_TOKEN, "pinChatMessage", { chat_id: msg.chat.id, message_id: msg.message_id, message_thread_id: msg.message_thread_id });
+        const ack = api(env.BOT_TOKEN, "answerCallbackQuery", { callback_query_id: cb.id }).catch(() => {});
+        if (act === 'pin_card') {
+            return Promise.all([ack, api(env.BOT_TOKEN, "pinChatMessage", { chat_id: msg.chat.id, message_id: msg.message_id, message_thread_id: msg.message_thread_id })]);
+        }
         else if (act === 'refresh_card') {
-            const cardId = await rebuildInfoCard(env, p1, msg.message_thread_id?.toString());
+            const [cardId] = await Promise.all([rebuildInfoCard(env, p1, msg.message_thread_id?.toString()), ack]);
             await api(env.BOT_TOKEN, "sendMessage", { chat_id: msg.chat.id, message_thread_id: msg.message_thread_id, text: cardId ? "✅ 资料卡已刷新" : "❌ 资料卡刷新失败" });
         }
         else if (['mute','unmute'].includes(act)) {
             const muted = act === 'mute';
             const uid = p1;
-            await updUser(uid, { is_muted: muted }, env);
-            await refreshCardMarkup(env, uid);
-            await api(env.BOT_TOKEN, "sendMessage", { chat_id: msg.chat.id, message_thread_id: msg.message_thread_id, text: muted ? "🔕 已静音" : "🔔 已取消静音" });
+            await Promise.all([updUser(uid, { is_muted: muted }, env), ack]);
+            await Promise.all([
+                refreshCardMarkup(env, uid),
+                api(env.BOT_TOKEN, "sendMessage", { chat_id: msg.chat.id, message_thread_id: msg.message_thread_id, text: muted ? "🔕 已静音" : "🔔 已取消静音" })
+            ]);
         }
         else if (['block','unblock'].includes(act)) {
             const isB = act === 'block'; const uid = p1;
-            await setUserBlocked(env, uid, isB);
+            await Promise.all([setUserBlocked(env, uid, isB), ack]);
             const fresh = await getUser(uid, env);
-            await manageBlacklist(env, fresh, { id: uid, username: fresh.user_info.username, first_name: fresh.user_info.name }, isB);
-            await api(env.BOT_TOKEN, "sendMessage", { chat_id: msg.chat.id, message_thread_id: msg.message_thread_id, text: isB ? "❌ 已屏蔽" : "✅ 已解封" });
+            await Promise.all([
+                manageBlacklist(env, fresh, { id: uid, username: fresh.user_info.username, first_name: fresh.user_info.name }, isB),
+                api(env.BOT_TOKEN, "sendMessage", { chat_id: msg.chat.id, message_thread_id: msg.message_thread_id, text: isB ? "❌ 已屏蔽" : "✅ 已解封" })
+            ]);
+        } else {
+            await ack;
         }
     }
 }
@@ -2599,16 +2593,20 @@ function admissionLabel(row) {
 
 async function showAdmissionList(id, messageId, view, page, env) {
     const db = env.TG_BOT_DB;
-    const { admission } = await getContactPolicy(env);
     const readPage = n => db.prepare(`
         SELECT user_id, admission_profile, user_info_json FROM users WHERE admission_state=?
         ORDER BY admission_requested_at, user_id LIMIT ? OFFSET ?
-    `).bind(view, ADMISSION_PAGE_SIZE + 1, (n - 1) * ADMISSION_PAGE_SIZE).all();
-    let { results } = await readPage(page);
+    `).bind(view, ADMISSION_PAGE_SIZE + 1, (n - 1) * ADMISSION_PAGE_SIZE);
+    const [policyRes, pageRes] = await db.batch([
+        db.prepare("SELECT key, value FROM config WHERE key IN ('enable_contact_review', 'enable_rate_limits')"),
+        readPage(page)
+    ]);
+    const admission = policyRes?.results?.some(r => r.key === 'enable_contact_review' && r.value === 'true') || false;
+    let results = pageRes?.results || [];
     if (!results.length && page > 1) {
         const { total } = await db.prepare("SELECT COUNT(*) AS total FROM users WHERE admission_state=?").bind(view).first();
         page = Math.max(1, Math.ceil(total / ADMISSION_PAGE_SIZE));
-        ({ results } = await readPage(page));
+        ({ results } = await readPage(page).all());
     }
 
     const keyboard = [];
@@ -2632,7 +2630,6 @@ async function showAdmissionList(id, messageId, view, page, env) {
 }
 
 async function showRateLimits(id, messageId, page, env) {
-    const { rateLimits } = await getContactPolicy(env);
     const db = env.TG_BOT_DB;
     const now = Date.now();
     const cutoff = now - RATE_LIMIT_RETENTION_MS;
@@ -2645,12 +2642,17 @@ async function showRateLimits(id, messageId, page, env) {
     const readPage = n => db.prepare(`
         SELECT bucket_key, expires_at FROM (${records})
         ORDER BY expires_at DESC, bucket_key LIMIT ? OFFSET ?
-    `).bind(cutoff, cutoff, ADMISSION_PAGE_SIZE + 1, (n - 1) * ADMISSION_PAGE_SIZE).all();
-    let { results } = await readPage(page);
+    `).bind(cutoff, cutoff, ADMISSION_PAGE_SIZE + 1, (n - 1) * ADMISSION_PAGE_SIZE);
+    const [policyRes, pageRes] = await db.batch([
+        db.prepare("SELECT key, value FROM config WHERE key IN ('enable_contact_review', 'enable_rate_limits')"),
+        readPage(page)
+    ]);
+    const rateLimits = !policyRes?.results?.some(r => r.key === 'enable_rate_limits' && r.value === 'false');
+    let results = pageRes?.results || [];
     if (!results.length && page > 1) {
         const { total } = await db.prepare(`SELECT COUNT(*) AS total FROM (${records})`).bind(cutoff, cutoff).first();
         page = Math.max(1, Math.ceil(total / ADMISSION_PAGE_SIZE));
-        ({ results } = await readPage(page));
+        ({ results } = await readPage(page).all());
     }
 
     const labels = {
