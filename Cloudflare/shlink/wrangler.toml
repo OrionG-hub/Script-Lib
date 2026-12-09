@@ -1,7 +1,7 @@
 
 name = "shlink"
 main = "src/index.js"
-compatibility_date = "2026-11-04"
+compatibility_date = "2026-12-09"
 # Preserve variables configured in the Cloudflare dashboard on Git deployments.
 keep_vars = true
 
@@ -16,6 +16,11 @@ head_sampling_rate = 1
 enabled = true
 invocation_logs = false
 
+# Traces are intentionally disabled by default because private raw requests may
+# carry ?token=... in query strings. Enable only if query tokens are retired.
+# [observability.traces]
+# enabled = false
+
 [vars]
 GITEA_URL = "https://git.orionc.me"
 GITEA_OWNER = "orion"
@@ -23,3 +28,4 @@ RAW_BASE_URL = "https://raw.orionc.me"
 ALLOWED_TELEGRAM_USER_IDS = "313208759"
 SHLINK_API_URL = "https://go.orionc.me"
 ALLOWED_REPOSITORIES = '["proxy","one-two_bubu_Ordering_System","ProxyConfSupport","RuleListSupport","script","filecodebox","FileCodeBoxFronted2026","FileCodeBoxFronted","FileCodeBoxFronted2023","plugin"]'
+PRIVATE_REPOSITORIES = '["proxy"]'

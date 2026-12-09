@@ -4,7 +4,13 @@ Cloudflare Worker 代理 Gitea Raw 文件。通过 Telegram 私聊发送普通�
 
 ## 使用方式
 
-每条消息发送一个完整的 HTTP 或 HTTPS 链接。普通网址保留原查询参数和片段。可发送 `/short 名称 链接` 创建自定义短链。直接发送网址时，Bot 会列出为该网址创建的所有自定义短链，每行一条。没有自定义短链时，复用已有自动短链或由 Shlink 分配短码。
+每条消息可发送一个或多个完整的 HTTP/HTTPS 链接（每行一条，最多 5 条）。普通网址保留原查询参数和片段。支持以下指令：
+
+- `/short 名称 链接`：创建自定义短链。直接发送网址时，Bot 会列出为该网址创建的所有自定义短链，每行一条；没有自定义短链时，复用已有自动短链或由 Shlink 分配短码。
+- `/info 短码或短链`：查看短链指向目标（私库自动脱敏隐藏 `token`）、访问次数与创建时间。
+- `/update 短码或短链 新链接`：更新已有短链的目标地址（支持 Gitea/Raw 链接自动携带私库 Token 与普通网址）；支持多行批量更新（每行一条 `短码 新链接`，单次最多 5 条）。
+- `/update all`：扫描 Shlink 中所有私库短链，一次完整地将全部旧 Token 批量更新为当前 `TOKEN`（已是最新会自动跳过）。
+- `/del 短码或短链`：删除指定短链。
 
 配置的 Gitea 和 Raw 代理站点支持以下文件链接：
 
@@ -60,6 +66,7 @@ Gitea 原链接与对应的 Cloudflare Raw 代理链接会使用相同目标，�
 | `GITEA_URL` | `https://git.example.com`，支持 `/gitea` 等安装子路径 |
 | `GITEA_OWNER` | 仓库所有者，只暴露一个用户或组织 |
 | `ALLOWED_REPOSITORIES` | JSON 数组，例如 `["configs","scripts"]`，精确匹配 |
+| `PRIVATE_REPOSITORIES` | （可选）已知私库 JSON 数组；命中的仓库跳过匿名试探，直接使用 `GITEA_TOKEN` 查询以减少一次 RTT |
 | `RAW_BASE_URL` | `https://raw.example.com`，不带路径或查询参数，必须指向这个 Worker |
 | `ALLOWED_TELEGRAM_USER_IDS` | `123456789,987654321`，Telegram 数字用户 ID，非用户名 |
 | `SHLINK_API_URL` | `https://go.example.com`，Shlink 根地址，支持安装子路径 |
@@ -69,6 +76,7 @@ Gitea 原链接与对应的 Cloudflare Raw 代理链接会使用相同目标，�
 | 名称 | 说明 |
 | --- | --- |
 | `TOKEN` | **原 Raw Worker 的访问 Token**；私库访问必需 |
+| `TOKEN_PREVIOUS` | （可选）旧 Raw Token，用于平滑轮换；鉴权同时接受新旧值，新建短链只写入新 `TOKEN` |
 | `GITEA_TOKEN` | Gitea 仅读取仓库的 Token；代理私库必需，公开仓库不使用 |
 | `TELEGRAM_BOT_TOKEN` | BotFather 生成的 Bot Token |
 | `TELEGRAM_WEBHOOK_SECRET` | 自行生成，1～256 位字母、数字、下划线或连字符 |
@@ -111,7 +119,7 @@ PY
 
 **私库短链自动携带配置中的 Raw TOKEN，无需手动追加参数。** Bot 将 `token` 写入 Shlink 保存的 Raw 目标地址，回复保持为简洁短链；分支、标签和提交信息仍保留。公开仓库目标不附加 Token，输入链接中的查询参数不会被沿用。
 
-已有不带 Token 的旧短链不会自动修改，请重新发送文件链接生成可直接访问的短链。更换 TOKEN 后也需重新生成私库短链。
+已有不带 Token 的旧短链不会自动修改，请重新发送文件链接或使用 `/update` 更新。更换 `TOKEN` 时可将旧值暂存到 `TOKEN_PREVIOUS`，再发送 `/update all` 一键刷新所有私库短链，完成后移除 `TOKEN_PREVIOUS` 即可。
 
 也可以直接访问 Raw，使用 `Authorization: Bearer <TOKEN>`。注意多数 HTTP 客户端跨域跳转时会移除 Authorization；使用请求头鉴权时，先取得 Shlink 的 `Location`，确认它属于自己的 Raw 域名，再向该 Raw 地址发送 Bearer 请求。不要为方便跳转而向任意域名转发凭据。
 
@@ -125,8 +133,8 @@ PY
 | `/webhook` | POST | 校验 Webhook secret，仅处理白名单用户私聊 |
 | `/{repository}/{path}` | GET / HEAD / OPTIONS | Raw 代理；可选 `ref`、`token` 参数 |
 
-- 每次 Raw 请求先匿名查询仓库信息，仅匿名无法访问时才尝试 Gitea Token。
-- 公共文件缓存 60 秒，按上游实例、所有者、仓库、完整文件路径与 ref 隔离。
+- 默认每次 Raw 请求先匿名查询仓库信息，仅匿名无法访问时才尝试 Gitea Token；配置了 `PRIVATE_REPOSITORIES` 的仓库则直接带 Token 查询以减少一次 RTT。
+- 公共文件缓存 60 秒（支持 `GET` 与 `HEAD` 命中），按上游实例、所有者、仓库、完整文件路径与 ref 隔离；支持 `If-None-Match` / `If-Modified-Since` 条件请求返回 `304`。
 - 每次命中公共缓存前重新检查仓库访问权限；私库不使用公共缓存，返回 `private, no-store`。
 - Range 请求透传并绕过缓存；HEAD 不返回正文。不会转发客户端 Authorization 给 Gitea。
 - 默认公开 CORS，私库仍受 Token 保护。
@@ -157,8 +165,8 @@ npm run check
 
 ## 使用边界
 
-每条消息只接受一个完整链接；不上传文件，不创建仓库，不展开任意第三方短链。带斜杠分支按最长存在的分支名解析，最多探测 20 段；过深路径请改用提交链接。
+每条消息支持单条或按行批量（最多 5 条）链接；不上传文件，不创建仓库，不展开任意第三方短链。默认分支链接零额外探测；非默认带斜杠分支按最长存在的分支名分批并发探测（最多 20 段），过深路径请改用提交链接。
 
-Webhook 同步等待外部服务和 Telegram 回复；单次外部请求超时 15 秒，没有持久队列或跨重试去重。转换或短链生成失败时，Bot 提示错误并确认消息，需要用户重发；Telegram 回复发送失败才返回非 2xx。异常重试可能产生重复回复，慢服务或多次分支探测可能触发 Telegram 重试。需要更高并发或严格去重时再增加持久队列。Shlink 创建失败会提示错误，不返回伪造短链。
+Webhook 验签并校验白名单后立即返回 `200 OK`，通过 `ctx.waitUntil` 异步完成 Gitea/Shlink/Telegram 调用（Telegram 发送失败时自动重试 1 次），避免慢响应触发 Telegram 重复投递；单次外部请求超时 15 秒。Shlink 创建失败会提示错误，不返回伪造短链。
 
 Gitea Raw API 返回 Git blob 内容，Git LFS 文件可能是指针文件。本项目未增加 LFS 下载流程。
