@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '0 16 * * *'
   workflow_dispatch:
+    inputs:
+      refresh:
+        description: '全量校验并刷新已有图标'
+        type: boolean
+        default: false
   push:
     branches:
       - master
@@ -26,18 +31,24 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
       - name: Mirror the index and PNG images
         shell: bash
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          python3 .github/scripts/sync-tfel-emby-icons.py \
-            icons/Sakura-EmbyIcon \
+          args=(
+            icons/Sakura-EmbyIcon
             "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$DEFAULT_BRANCH/icons/Sakura-EmbyIcon/images"
+          )
+          if [ "${{ inputs.refresh }}" = "true" ]; then
+            args+=(--refresh)
+          fi
+          python3 .github/scripts/sync-tfel-emby-icons.py "${args[@]}"
       - name: Commit changes
         shell: bash
         run: |
-          git add -A -- icons/Sakura-EmbyIcon/TFEL-Emby.json icons/Sakura-EmbyIcon/images
+          git add -A -- icons/Sakura-EmbyIcon/Sakura-Emby.json icons/Sakura-EmbyIcon/images
           if git diff --cached --quiet; then
             exit 0
           fi
