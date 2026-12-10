@@ -7,7 +7,7 @@ import sys
 import unicodedata
 from urllib.parse import quote, unquote, urlsplit
 
-TFEL_INDEX = "https://icon.ouo.xwx.me/TFEL-Emby.json"
+TFEL_INDEX = "https://tfel-emby.pages.dev/TFEL-Emby.json"
 INVISIBLE_ROOT = "https://raw.githubusercontent.com/xiyuliu509/Player-Icon/refs/heads/master/"
 PNG_HEADER = bytes.fromhex("89504e470d0a1a0a")
 PNG_END = bytes.fromhex("0000000049454e44ae426082")
