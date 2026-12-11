@@ -923,7 +923,7 @@ async function requestAdmission(id, profile, env, message = null) {
 const REVIEW_TOPIC_KEY = 'review_topic_id';
 const REVIEW_LEASE_MS = 180000;
 const REVIEW_BATCH_SIZE = 10;
-const REVIEW_CARD_VERSION = 2;
+const REVIEW_CARD_VERSION = 3;
 const REVIEW_PREVIEW_SIZE = 5;
 const REVIEW_PREVIEW_SNIPPET_LEN = 200;
 const PENDING_CONTACT_HINT = "你现在就可以发送消息，审批通过后会按顺序转发给对方。";
@@ -987,35 +987,68 @@ function formatShanghaiTime(ms) {
     });
 }
 
-function buildReviewCardBody(id, row, total, env) {
+function extractReviewUsername(profile) {
+    const match = String(profile || "").trim().match(/(?:^|\s)@([a-zA-Z0-9_]{4,32})$/);
+    return match ? match[1] : "";
+}
+
+function buildReviewProfileRow(id, profile, allowUserLink = true) {
+    const username = extractReviewUsername(profile);
+    if (username) return [{ text: "👤 访问个人主页", url: `https://t.me/${username}` }];
+    if (allowUserLink && id) return [{ text: "👤 访问个人主页", url: `tg://user?id=${id}` }];
+    return null;
+}
+
+function formatReviewUserLink(id, profile) {
+    return `<a href="tg://user?id=${id}">${escape(profile || '未提供昵称')}</a>`;
+}
+
+async function callReviewCardApi(env, method, buildBody, extra = {}, retryAmbiguous = true) {
+    try {
+        return await api(env.BOT_TOKEN, method, { ...buildBody(true), ...extra }, 0, retryAmbiguous);
+    } catch (error) {
+        if (isButtonUserPrivacyError(error)) {
+            return api(env.BOT_TOKEN, method, { ...buildBody(false), ...extra }, 0, retryAmbiguous);
+        }
+        throw error;
+    }
+}
+
+function buildReviewCardBody(id, row, total, env, allowUserLink = true) {
     const requested = formatShanghaiTime(row.admission_requested_at);
+    const profileRow = buildReviewProfileRow(id, row.admission_profile, allowUserLink);
+    const actionRow = [
+        { text: "预览消息", callback_data: `reviewcard:preview:${id}:${row.admission_requested_at}` },
+        { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` },
+        { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` }
+    ];
     return {
         chat_id: env.ADMIN_GROUP_ID,
-        text: `📥 联系申请\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`,
+        text: `📥 联系申请\n用户：${formatReviewUserLink(id, row.admission_profile)}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`,
+        parse_mode: "HTML",
         link_preview_options: { is_disabled: true },
-        reply_markup: { inline_keyboard: [[
-            { text: "预览消息", callback_data: `reviewcard:preview:${id}:${row.admission_requested_at}` },
-            { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` },
-            { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` }
-        ]] }
+        reply_markup: { inline_keyboard: profileRow ? [profileRow, actionRow] : [actionRow] }
     };
 }
 
-function buildReviewPreviewBody(id, row, previewRows, env) {
+function buildReviewPreviewBody(id, row, previewRows, env, allowUserLink = true) {
     const total = row.review_queue_count ?? previewRows.length;
     const requested = formatShanghaiTime(row.admission_requested_at);
-    const header = `📥 联系申请 · 消息预览\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`;
-    const body = previewRows.length
+    const header = `📥 联系申请 · 消息预览\n用户：${formatReviewUserLink(id, row.admission_profile)}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`;
+    const rawBody = previewRows.length
         ? `最近待转发消息：\n${formatReviewPreviewLines(previewRows).join("\n")}`
         : "暂无可预览的待转发消息。";
-    const fullText = `${header}\n\n${body}`;
+    const safeBody = rawBody.length > 3400 ? `${rawBody.slice(0, 3399).toWellFormed()}…` : rawBody;
+    const profileRow = buildReviewProfileRow(id, row.admission_profile, allowUserLink);
+    const actionRow = [
+        { text: "返回审批", callback_data: `reviewcard:back:${id}:${row.admission_requested_at}` }
+    ];
     return {
         chat_id: env.ADMIN_GROUP_ID,
-        text: fullText.length > 3900 ? `${fullText.slice(0, 3899).toWellFormed()}…` : fullText,
+        text: `${header}\n\n${escape(safeBody)}`,
+        parse_mode: "HTML",
         link_preview_options: { is_disabled: true },
-        reply_markup: { inline_keyboard: [[
-            { text: "返回审批", callback_data: `reviewcard:back:${id}:${row.admission_requested_at}` }
-        ]] }
+        reply_markup: { inline_keyboard: profileRow ? [profileRow, actionRow] : [actionRow] }
     };
 }
 
@@ -1040,17 +1073,17 @@ async function refreshReviewCard(id, env) {
         let total = row.review_queue_count;
         for (let pass = 0; pass < 2; pass++) {
             if (cardId && shownCount === total && version === REVIEW_CARD_VERSION) return;
-            const body = buildReviewCardBody(id, row, total, env);
+            const buildBody = allowUserLink => buildReviewCardBody(id, row, total, env, allowUserLink);
             if (cardId) {
                 try {
-                    await api(env.BOT_TOKEN, "editMessageText", { ...body, message_id: cardId });
+                    await callReviewCardApi(env, "editMessageText", buildBody, { message_id: cardId });
                 } catch (error) {
                     if (isMessageMissing(error)) cardId = null;
                     else if (!isMessageNotModified(error)) throw error;
                 }
             }
             if (!cardId) {
-                const card = await api(env.BOT_TOKEN, "sendMessage", { ...body, message_thread_id: topic }, 0, false);
+                const card = await callReviewCardApi(env, "sendMessage", buildBody, { message_thread_id: topic }, false);
                 cardId = card.message_id;
             }
             const saved = await db.prepare(`
@@ -1096,18 +1129,25 @@ async function settleReviewCard(action, id, env, reviewCard = null) {
     if (!row?.review_card_id) return;
     const lines = [
         action === 'approve' ? "✅ 已批准" : "❌ 已拒绝，待转发消息已清空",
-        `用户：${row.admission_profile || '未提供昵称'}`,
+        `用户：${formatReviewUserLink(id, row.admission_profile)}`,
         `Telegram ID：${id}`
     ];
     if (row.admission_requested_at) {
         lines.push(`申请时间：${formatShanghaiTime(row.admission_requested_at)}`);
     }
     lines.push(`${action === 'approve' ? "批准时间" : "审批时间"}：${formatShanghaiTime(Date.now())}`);
-    return api(env.BOT_TOKEN, "editMessageText", {
-        chat_id: env.ADMIN_GROUP_ID, message_id: row.review_card_id,
-        text: lines.join("\n"),
-        link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: [] }
-    });
+    const text = lines.join("\n");
+    const buildBody = allowUserLink => {
+        const profileRow = buildReviewProfileRow(id, row.admission_profile, allowUserLink);
+        return {
+            chat_id: env.ADMIN_GROUP_ID,
+            text,
+            parse_mode: "HTML",
+            link_preview_options: { is_disabled: true },
+            reply_markup: { inline_keyboard: profileRow ? [profileRow] : [] }
+        };
+    };
+    return callReviewCardApi(env, "editMessageText", buildBody, { message_id: row.review_card_id });
 }
 
 function formatReviewPreviewLines(results) {
@@ -1163,12 +1203,12 @@ async function handleReviewCardCallback(cb, env) {
     if (card?.review_card_id !== msg.message_id) return answer("审批卡已失效。", true);
 
     if (action === 'preview' || action === 'back') {
-        const body = action === 'preview'
-            ? buildReviewPreviewBody(id, card, batchResults[2]?.results || [], env)
-            : buildReviewCardBody(id, card, card.review_queue_count ?? 0, env);
+        const buildBody = allowUserLink => action === 'preview'
+            ? buildReviewPreviewBody(id, card, batchResults[2]?.results || [], env, allowUserLink)
+            : buildReviewCardBody(id, card, card.review_queue_count ?? 0, env, allowUserLink);
         return Promise.all([
             answer().catch(error => console.warn("Review card acknowledgement failed:", error.message)),
-            api(env.BOT_TOKEN, "editMessageText", { ...body, message_id: msg.message_id })
+            callReviewCardApi(env, "editMessageText", buildBody, { message_id: msg.message_id })
                 .catch(error => { if (!isMessageNotModified(error)) throw error; })
         ]);
     }
