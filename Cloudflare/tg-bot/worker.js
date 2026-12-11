@@ -876,7 +876,7 @@ async function changeAdmission(action, target, env, revision = null) {
     const next = action === 'remove' ? 'none' : action === 'approve' ? 'approved' : 'rejected';
     const result = await db.prepare(`
         UPDATE users SET admission_state=?,
-            admission_requested_at=CASE WHEN ?='approved' THEN admission_requested_at END
+            admission_requested_at=CASE WHEN ? IN ('approved', 'rejected') THEN admission_requested_at END
         WHERE user_id=? AND admission_state=?
             AND (? IS NULL OR COALESCE(admission_requested_at, 0)=?)
             AND (?='allowlisted' OR user_state='verified')
@@ -922,8 +922,8 @@ async function requestAdmission(id, profile, env, message = null) {
 
 const REVIEW_TOPIC_KEY = 'review_topic_id';
 const REVIEW_LEASE_MS = 180000;
-const REVIEW_BATCH_SIZE = 4;
-const REVIEW_CARD_VERSION = 1;
+const REVIEW_BATCH_SIZE = 10;
+const REVIEW_CARD_VERSION = 2;
 const REVIEW_PREVIEW_SIZE = 5;
 const REVIEW_PREVIEW_SNIPPET_LEN = 200;
 const PENDING_CONTACT_HINT = "你现在就可以发送消息，审批通过后会按顺序转发给对方。";
@@ -981,25 +981,30 @@ async function getReviewTopic(env, create = false) {
     }
 }
 
-function buildReviewCardBody(id, row, total, env) {
-    const requested = new Date(row.admission_requested_at).toLocaleString('zh-CN', {
+function formatShanghaiTime(ms) {
+    return new Date(ms).toLocaleString('zh-CN', {
         timeZone: 'Asia/Shanghai', hour12: false
     });
+}
+
+function buildReviewCardBody(id, row, total, env) {
+    const requested = formatShanghaiTime(row.admission_requested_at);
     return {
         chat_id: env.ADMIN_GROUP_ID,
         text: `📥 联系申请\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`,
         link_preview_options: { is_disabled: true },
         reply_markup: { inline_keyboard: [[
             { text: "预览消息", callback_data: `reviewcard:preview:${id}:${row.admission_requested_at}` },
-            { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` },
-            { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` }
+            { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` },
+            { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` }
         ]] }
     };
 }
 
 function buildReviewPreviewBody(id, row, previewRows, env) {
     const total = row.review_queue_count ?? previewRows.length;
-    const header = `📥 联系申请 · 消息预览\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n待转发：${total} 条`;
+    const requested = formatShanghaiTime(row.admission_requested_at);
+    const header = `📥 联系申请 · 消息预览\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`;
     const body = previewRows.length
         ? `最近待转发消息：\n${formatReviewPreviewLines(previewRows).join("\n")}`
         : "暂无可预览的待转发消息。";
@@ -1009,9 +1014,7 @@ function buildReviewPreviewBody(id, row, previewRows, env) {
         text: fullText.length > 3900 ? `${fullText.slice(0, 3899).toWellFormed()}…` : fullText,
         link_preview_options: { is_disabled: true },
         reply_markup: { inline_keyboard: [[
-            { text: "返回审批", callback_data: `reviewcard:back:${id}:${row.admission_requested_at}` },
-            { text: "批准", callback_data: `reviewcard:approve:${id}:${row.admission_requested_at}` },
-            { text: "拒绝", callback_data: `reviewcard:reject:${id}:${row.admission_requested_at}` }
+            { text: "返回审批", callback_data: `reviewcard:back:${id}:${row.admission_requested_at}` }
         ]] }
     };
 }
@@ -1088,12 +1091,21 @@ async function finishAdmissionDecision(action, id, env, reviewCard = null) {
 
 async function settleReviewCard(action, id, env, reviewCard = null) {
     const row = reviewCard?.review_card_id ? reviewCard : await env.TG_BOT_DB.prepare(
-        "SELECT admission_profile, review_card_id FROM users WHERE user_id=? AND admission_state=?"
+        "SELECT admission_profile, admission_requested_at, review_card_id FROM users WHERE user_id=? AND admission_state=?"
     ).bind(id, action === 'approve' ? 'approved' : 'rejected').first();
     if (!row?.review_card_id) return;
+    const lines = [
+        action === 'approve' ? "✅ 已批准" : "❌ 已拒绝，待转发消息已清空",
+        `用户：${row.admission_profile || '未提供昵称'}`,
+        `Telegram ID：${id}`
+    ];
+    if (row.admission_requested_at) {
+        lines.push(`申请时间：${formatShanghaiTime(row.admission_requested_at)}`);
+    }
+    lines.push(`${action === 'approve' ? "批准时间" : "审批时间"}：${formatShanghaiTime(Date.now())}`);
     return api(env.BOT_TOKEN, "editMessageText", {
         chat_id: env.ADMIN_GROUP_ID, message_id: row.review_card_id,
-        text: `${action === 'approve' ? "✅ 已批准" : "❌ 已拒绝，待转发消息已清空"}\n用户：${row.admission_profile || '未提供昵称'}\nTelegram ID：${id}`,
+        text: lines.join("\n"),
         link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: [] }
     });
 }
@@ -1161,7 +1173,10 @@ async function handleReviewCardCallback(cb, env) {
         ]);
     }
 
-    const changed = await changeAdmission(action, id, env, rev);
+    const [changed] = await Promise.all([
+        changeAdmission(action, id, env, rev),
+        action === 'approve' && !CACHE.ts ? getCfg('block_keywords', env).catch(() => {}) : null
+    ]);
     return Promise.all([
         answer(changed ? "已处理。" : "申请状态已变化或当前无法操作。")
             .catch(error => console.warn("Review card acknowledgement failed:", error.message)),
@@ -1173,26 +1188,30 @@ async function drainAdmissionQueue(id, env) {
     const db = env.TG_BOT_DB;
     const now = Date.now();
     const lease = now + REVIEW_LEASE_MS;
-    const claimed = await db.prepare(`
+    const claimStmt = db.prepare(`
         UPDATE users SET review_drain_lease=?, review_drain_at=? WHERE user_id=? AND COALESCE(review_drain_lease, 0)<=?
             AND (admission_state='allowlisted' OR (admission_state='approved' AND user_state='verified'))
             AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
             AND EXISTS (SELECT 1 FROM admission_queue WHERE user_id=? AND failed_at IS NULL)
-    `).bind(lease, now, id, now, id).run();
-    if (!claimed.meta.changes) return;
+    `).bind(lease, now, id, now, id);
+    const nextMessage = db.prepare(`
+        SELECT users.*, queue.message_id AS queued_message_id, queue.payload, messages.topic_message_id
+        FROM admission_queue AS queue JOIN users USING (user_id)
+        LEFT JOIN messages ON messages.user_id=queue.user_id AND messages.message_id=CAST(queue.message_id AS TEXT)
+        WHERE queue.user_id=? AND queue.failed_at IS NULL AND users.review_drain_lease=?
+            AND (users.admission_state='allowlisted' OR (users.admission_state='approved' AND users.user_state='verified'))
+            AND COALESCE(users.is_blocked, 0)=0 AND COALESCE(users.is_muted, 0)=0
+        ORDER BY queue.message_id LIMIT 1
+    `);
+    const [[claimed, firstBatch]] = await Promise.all([
+        db.batch([claimStmt, nextMessage.bind(id, lease)]),
+        !CACHE.ts ? getCfg('block_keywords', env).catch(() => {}) : null
+    ]);
+    if (!claimed?.meta?.changes) return;
     try {
-        const nextMessage = db.prepare(`
-            SELECT users.*, queue.message_id AS queued_message_id, queue.payload, messages.topic_message_id
-            FROM admission_queue AS queue JOIN users USING (user_id)
-            LEFT JOIN messages ON messages.user_id=queue.user_id AND messages.message_id=CAST(queue.message_id AS TEXT)
-            WHERE queue.user_id=? AND queue.failed_at IS NULL AND users.review_drain_lease=?
-                AND (users.admission_state='allowlisted' OR (users.admission_state='approved' AND users.user_state='verified'))
-                AND COALESCE(users.is_blocked, 0)=0 AND COALESCE(users.is_muted, 0)=0
-            ORDER BY queue.message_id LIMIT 1
-        `);
         let cardEnsured = false;
         for (let i = 0; i < REVIEW_BATCH_SIZE; i++) {
-            const row = await nextMessage.bind(id, lease).first();
+            const row = i === 0 ? (firstBatch?.results?.[0] || null) : await nextMessage.bind(id, lease).first();
             if (!row) break;
             const { queued_message_id: messageId, payload, topic_message_id: mappedId, ...storedUser } = row;
             const user = hydrateUser(storedUser);
@@ -1500,14 +1519,7 @@ async function handleVerifiedMsg(msg, u, env) {
         try {
             if (u.topic_id && u.user_info.card_msg_id) {
                 const mockTgUser = { id: id, username: u.user_info.username || "", first_name: u.user_info.name || "(未获取)", last_name: "" };
-                const newMeta = getUMeta(mockTgUser, u, u.user_info.join_date || (Date.now()/1000));
-                await api(env.BOT_TOKEN, "editMessageCaption", {
-                    chat_id: env.ADMIN_GROUP_ID,
-                    message_id: u.user_info.card_msg_id,
-                    caption: newMeta.card,
-                    parse_mode: "HTML",
-                    reply_markup: getBtns(id, u.is_blocked, newMeta.username, u.is_muted)
-                });
+                await updateInfoCardInPlace(env, u, mockTgUser, u.user_info.join_date || (Date.now() / 1000));
             }
         } catch (e) {
             console.log("Failed to update card after bot_blocked cleared:", e.message);
@@ -1586,6 +1598,7 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
     let tid = u.topic_id;
     let prefetchedPhoto;
     let createdTopicCardLock = null;
+    let createdTopicCard = null;
 
     // 1. 已有话题时动态检测并同步用户基础标识信息变更
     if (tid && (u.user_info.name !== uMeta.name || u.user_info.username !== uMeta.username)) {
@@ -1630,12 +1643,24 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
                 u.user_info.card_msg_id = null;
                 u.user_info.topic_name = uMeta.topicName;
                 createdTopicCardLock = Date.now();
-                await updUser(uid, {
-                    topic_id: tid, topic_creating: false, topic_lock_at: null,
-                    card_creating: true, card_lock_at: createdTopicCardLock,
-                    user_info: u.user_info,
-                    card_info: { card_msg_id: null, card_type: null, dummy_msg_id: null }
-                }, env);
+                const joinDate = u.user_info.join_date || msg.date || (Date.now() / 1000);
+                const [saveTopicRes, sendCardRes] = await Promise.allSettled([
+                    updUser(uid, {
+                        topic_id: tid, topic_creating: false, topic_lock_at: null,
+                        card_creating: true, card_lock_at: createdTopicCardLock,
+                        user_info: u.user_info,
+                        card_info: { card_msg_id: null, card_type: null, dummy_msg_id: null }
+                    }, env),
+                    sendInfoCardToTopic(env, u, msg.from, tid, joinDate, prefetchedPhoto)
+                ]);
+                if (saveTopicRes.status === 'rejected') throw saveTopicRes.reason;
+                if (sendCardRes.status === 'rejected' || !sendCardRes.value) {
+                    await releaseCardLock(env, uid, createdTopicCardLock).catch(() => {});
+                    createdTopicCardLock = null;
+                    if (sendCardRes.status === 'rejected') throw sendCardRes.reason;
+                    throw new Error("资料卡创建失败");
+                }
+                createdTopicCard = { cardId: sendCardRes.value, joinDate };
             }
         } catch (e) {
             console.error("Topic Creation Failed:", e);
@@ -1650,28 +1675,24 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
     try {
         // 资料卡片必须先落到话题里，后续用户消息才不会把卡片顶到下面。
         let pinTask = null;
-        if (createdTopicCardLock !== null) {
-            try {
-                const joinDate = u.user_info.join_date || msg.date || (Date.now() / 1000);
-                const cardId = await sendInfoCardToTopic(env, u, msg.from, tid, joinDate, prefetchedPhoto);
-                if (!cardId) throw new Error("资料卡创建失败");
-                await updUser(uid, {
-                    card_creating: false, card_lock_at: null,
-                    card_info: { card_msg_id: cardId, card_type: u.user_info.card_type, join_date: joinDate }
-                }, env);
-                u.user_info.card_msg_id = cardId;
-                u.user_info.join_date = joinDate;
-                createdTopicCardLock = null;
-                pinTask = api(env.BOT_TOKEN, "pinChatMessage", {
+        if (createdTopicCard !== null) {
+            const { cardId, joinDate } = createdTopicCard;
+            const lockToClear = createdTopicCardLock;
+            u.user_info.card_msg_id = cardId;
+            u.user_info.join_date = joinDate;
+            createdTopicCardLock = null;
+            pinTask = updUser(uid, {
+                card_creating: false, card_lock_at: null,
+                card_info: { card_msg_id: cardId, card_type: u.user_info.card_type, join_date: joinDate }
+            }, env).then(
+                () => api(env.BOT_TOKEN, "pinChatMessage", {
                     chat_id: env.ADMIN_GROUP_ID, message_id: cardId, message_thread_id: tid
-                }).catch(() => {});
-            } catch (cardErr) {
-                if (createdTopicCardLock !== null) {
-                    await releaseCardLock(env, uid, createdTopicCardLock).catch(() => {});
-                    createdTopicCardLock = null;
+                }).catch(() => {}),
+                async err => {
+                    if (lockToClear !== null) await releaseCardLock(env, uid, lockToClear).catch(() => {});
+                    throw err;
                 }
-                throw cardErr;
-            }
+            );
         } else if (!(queued && skipCardRefresh && u.user_info?.card_msg_id)) {
             await ensureInfoCardBeforeRelay(env, u, msg.from, tid, msg.date);
         }
@@ -1820,14 +1841,34 @@ async function ensureInfoCardBeforeRelay(env, u, tgUser, tid, date) {
     }
 }
 
+function isButtonUserPrivacyError(error) {
+    return /button_user_privacy_restricted/i.test(String(error?.message || ""));
+}
+
+async function callCardApiWithButtonFallback(env, method, body, id, blk, username, muted, retryAmbiguous = true) {
+    try {
+        return await api(env.BOT_TOKEN, method, {
+            ...body,
+            reply_markup: getBtns(id, blk, username, muted, true)
+        }, 0, retryAmbiguous);
+    } catch (error) {
+        if (!username && isButtonUserPrivacyError(error)) {
+            return api(env.BOT_TOKEN, method, {
+                ...body,
+                reply_markup: getBtns(id, blk, username, muted, false)
+            }, 0, retryAmbiguous);
+        }
+        throw error;
+    }
+}
+
 async function updateInfoCardInPlace(env, u, tgUser, date) {
     if (!u?.user_info?.card_msg_id) return false;
     const meta = getUMeta(tgUser, u, date || u.user_info.join_date || (Date.now() / 1000));
     const common = {
         chat_id: env.ADMIN_GROUP_ID,
         message_id: u.user_info.card_msg_id,
-        parse_mode: "HTML",
-        reply_markup: getBtns(u.user_id, u.is_blocked, meta.username, u.is_muted)
+        parse_mode: "HTML"
     };
 
     const knownType = u.user_info.card_type;
@@ -1835,8 +1876,12 @@ async function updateInfoCardInPlace(env, u, tgUser, date) {
     const errors = [];
     for (const type of types) {
         try {
-            await api(env.BOT_TOKEN, type === 'photo' ? "editMessageCaption" : "editMessageText",
-                { ...common, [type === 'photo' ? 'caption' : 'text']: meta.card });
+            await callCardApiWithButtonFallback(
+                env,
+                type === 'photo' ? "editMessageCaption" : "editMessageText",
+                { ...common, [type === 'photo' ? 'caption' : 'text']: meta.card },
+                u.user_id, u.is_blocked, meta.username, u.is_muted
+            );
         } catch (error) {
             if (!isMessageNotModified(error)) {
                 errors.push(error);
@@ -1870,7 +1915,9 @@ async function sendInfoCardToTopic(env, u, tgUser, tid, date, prefetchedPhoto = 
     const meta = getUMeta(tgUser, u, date || (Date.now()/1000));
     // Telegram 发消息没有幂等键：超时/断网/5xx 时可能已发送，不盲目重试建卡。
     const sendCard = async (method, body) => {
-        const result = await api(env.BOT_TOKEN, method, body, 0, false);
+        const result = await callCardApiWithButtonFallback(
+            env, method, body, u.user_id, u.is_blocked, meta.username, u.is_muted, false
+        );
         u.user_info.card_type = method === 'sendPhoto' ? 'photo' : 'text';
         return result;
     };
@@ -1886,12 +1933,12 @@ async function sendInfoCardToTopic(env, u, tgUser, tid, date, prefetchedPhoto = 
         if (bestPhoto && !isCaptionTooLong) {
             try {
                 cardMsg = await sendCard("sendPhoto", {
-                    chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, photo: bestPhoto, caption: meta.card, parse_mode: "HTML", reply_markup: getBtns(u.user_id, u.is_blocked, meta.username, u.is_muted)
+                    chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, photo: bestPhoto, caption: meta.card, parse_mode: "HTML"
                 });
             } catch (err) {
                 if (err.message && (err.message.includes("parse") || err.message.includes("MEDIA"))) {
                     cardMsg = await sendCard("sendMessage", {
-                        chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, text: meta.card, parse_mode: "HTML", reply_markup: getBtns(u.user_id, u.is_blocked, meta.username, u.is_muted)
+                        chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, text: meta.card, parse_mode: "HTML"
                     });
                 } else {
                     throw err;
@@ -1899,7 +1946,7 @@ async function sendInfoCardToTopic(env, u, tgUser, tid, date, prefetchedPhoto = 
             }
         } else {
             cardMsg = await sendCard("sendMessage", {
-                chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, text: meta.card, parse_mode: "HTML", reply_markup: getBtns(u.user_id, u.is_blocked, meta.username, u.is_muted)
+                chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, text: meta.card, parse_mode: "HTML"
             });
         }
         return cardMsg.message_id;
@@ -1927,11 +1974,11 @@ async function rebuildInfoCard(env, uid, topicId) {
 async function refreshCardMarkup(env, uid) {
     const u = await getUser(uid, env);
     if (!u.user_info.card_msg_id) return;
-    await api(env.BOT_TOKEN, "editMessageReplyMarkup", {
-        chat_id: env.ADMIN_GROUP_ID,
-        message_id: u.user_info.card_msg_id,
-        reply_markup: getBtns(uid, u.is_blocked, u.user_info.username, u.is_muted)
-    }).catch((error) => {
+    await callCardApiWithButtonFallback(
+        env, "editMessageReplyMarkup",
+        { chat_id: env.ADMIN_GROUP_ID, message_id: u.user_info.card_msg_id },
+        uid, u.is_blocked, u.user_info.username, u.is_muted
+    ).catch((error) => {
         if (!isMessageNotModified(error)) console.log("Refresh card markup failed:", error.message);
     });
 }
@@ -3136,13 +3183,14 @@ async function syncTopicProfile(u, tgUser, env) {
     return meta;
 }
 
-// 动态键盘矩阵构建：受限 API 规避检查点
-const getBtns = (id, blk, username, muted = false) => {
+// 动态键盘矩阵构建：支持无用户名用户的 tg://user 链接（隐私受限时由调用方降级移除）
+const getBtns = (id, blk, username, muted = false, allowUserLink = true) => {
     const btns = [];
 
-    // username 条件控制路由：缺少公开标识符强制屏蔽按钮注册
     if (username) {
         btns.push([{ text: "👤 访问个人主页", url: `https://t.me/${username}` }]);
+    } else if (allowUserLink && id) {
+        btns.push([{ text: "👤 访问个人主页", url: `tg://user?id=${id}` }]);
     }
 
     btns.push([{ text: blk ? "✅ 执行解封" : "🚫 执行屏蔽", callback_data: `${blk ? 'unblock' : 'block'}:${id}` }]);
