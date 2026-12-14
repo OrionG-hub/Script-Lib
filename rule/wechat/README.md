@@ -6,7 +6,7 @@
 
 - **文件**：`rule/wechat/WeChat.list`
 - **适用客户端**：Surge / Loon / Shadowrocket / Egern / Clash (Mihomo) / Stash
-- **说明**：仅包含 `DOMAIN` 与 `DOMAIN-SUFFIX`（不耦合去广告规则，不含有低效 IP 关键词），放在非 IP 域名直连段即可（去广告 `REJECT` 规则排在其上方时仍会优先拦截广告域），不会提前触发本地 DNS 解析。
+- **说明**：仅包含 `DOMAIN` 与 `DOMAIN-SUFFIX`（不耦合去广告规则，补全视频号与 `weixin.qq.com.cn`，不含低效 IP 关键词），放在非 IP 域名直连段即可（去广告 `REJECT` 规则排在其上方时仍会优先拦截广告域），不会提前触发本地 DNS 解析。
 
 ```text
 https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/rule/wechat/WeChat.list

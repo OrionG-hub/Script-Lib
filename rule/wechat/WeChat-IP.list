@@ -1,10 +1,10 @@
 # NAME: WeChat-IP
 # DESC: 微信直连 IP 与 ASN 规则集（将旧版 IP 关键词规范化为 /24 CIDR，供无 china_ip 规则的配置在 IP 段选用）
 # REPO: https://github.com/OrionG-hub/Script-Lib
-# IP-CIDR: 218
+# IP-CIDR: 222
 # IP-CIDR6: 64
 # IP-ASN: 1
-# TOTAL: 283
+# TOTAL: 287
 
 IP-CIDR,14.17.41.0/24,no-resolve
 IP-CIDR,14.17.73.0/24,no-resolve
@@ -157,13 +157,16 @@ IP-CIDR,123.184.36.0/24,no-resolve
 IP-CIDR,124.232.162.0/24,no-resolve
 IP-CIDR,129.226.3.0/24,no-resolve
 IP-CIDR,129.226.107.0/24,no-resolve
+IP-CIDR,140.207.56.0/24,no-resolve
 IP-CIDR,140.207.119.0/24,no-resolve
 IP-CIDR,150.109.90.0/24,no-resolve
 IP-CIDR,157.148.33.0/24,no-resolve
+IP-CIDR,157.148.36.0/24,no-resolve
 IP-CIDR,157.148.42.0/24,no-resolve
 IP-CIDR,157.148.45.0/24,no-resolve
 IP-CIDR,157.148.51.0/24,no-resolve
 IP-CIDR,157.148.55.0/24,no-resolve
+IP-CIDR,157.148.62.0/24,no-resolve
 IP-CIDR,157.255.135.0/24,no-resolve
 IP-CIDR,157.255.173.0/24,no-resolve
 IP-CIDR,157.255.174.0/24,no-resolve
@@ -182,6 +185,7 @@ IP-CIDR,180.111.199.0/24,no-resolve
 IP-CIDR,180.163.15.0/24,no-resolve
 IP-CIDR,180.163.25.0/24,no-resolve
 IP-CIDR,180.163.26.0/24,no-resolve
+IP-CIDR,182.50.12.0/24,no-resolve
 IP-CIDR,182.254.78.0/24,no-resolve
 IP-CIDR,182.254.92.0/24,no-resolve
 IP-CIDR,183.3.224.0/24,no-resolve

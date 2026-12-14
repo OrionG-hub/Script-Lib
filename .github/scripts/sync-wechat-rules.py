@@ -52,6 +52,25 @@ OFFICIAL_LOYALSOLDIER_RE = re.compile(
 
 IPV4_PREFIX_KEYWORD_RE = re.compile(r"^DOMAIN-KEYWORD,(\d{1,3}\.\d{1,3}\.\d{1,3})\.$")
 
+CURATED_EXACT_DOMAINS = (
+    "apd-pcdnwxstat.teg.tencent-cloud.net",
+    "btrace.qq.com",
+    "finder.video.qq.com",
+    "findermp.video.qq.com",
+    "wxsmsdy.video.qq.com",
+)
+
+CURATED_SUFFIX_DOMAINS = (
+    "weixin.qq.com.cn",
+)
+
+CURATED_IPV4_CIDRS = (
+    "140.207.56.0/24",
+    "157.148.36.0/24",
+    "157.148.62.0/24",
+    "182.50.12.0/24",
+)
+
 
 def fetch_text(url: str) -> str:
     """Fetch UTF-8 text over HTTPS with retry and redirect support."""
@@ -174,7 +193,7 @@ def build_ruleset(
     loyal_suffix = parse_loyalsoldier_wechat(loyalsoldier_direct)
     bm7_exact, bm7_suffix = parse_blackmatrix7_domains(blackmatrix7_wechat)
 
-    all_suffix = v2_suffix | loyal_suffix | bm7_suffix
+    all_suffix = v2_suffix | loyal_suffix | bm7_suffix | set(CURATED_SUFFIX_DOMAINS)
     # Drop redundant subdomain suffixes already covered by a parent suffix.
     minimal_suffix = sorted(
         d for d in all_suffix
@@ -183,7 +202,7 @@ def build_ruleset(
     minimal_suffix_set = set(minimal_suffix)
 
     minimal_exact = sorted(
-        d for d in (v2_exact | bm7_exact)
+        d for d in (v2_exact | bm7_exact | set(CURATED_EXACT_DOMAINS))
         if not covered_by_suffix(d, minimal_suffix_set)
     )
 
@@ -207,7 +226,9 @@ def build_ruleset(
 
 def build_ip_ruleset(blackmatrix7_wechat: str) -> str:
     """Build standalone WeChat IP/ASN ruleset for configs without china_ip rules."""
-    v4_nets: list[ipaddress.IPv4Network] = []
+    v4_nets: list[ipaddress.IPv4Network] = [
+        ipaddress.IPv4Network(cidr, strict=False) for cidr in CURATED_IPV4_CIDRS
+    ]
     v6_nets: list[ipaddress.IPv6Network] = []
     asns: list[str] = []
 

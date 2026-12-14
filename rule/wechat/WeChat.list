@@ -1,17 +1,22 @@
 # NAME: WeChat
 # DESC: 微信与海外 WeChat 直连域名规则集（自动同步 v2fly、Loyalsoldier 与经典微信域名，纯域名不耦合去广告且无低效 IP 关键词）
 # REPO: https://github.com/OrionG-hub/Script-Lib
-# DOMAIN: 7
-# DOMAIN-SUFFIX: 39
-# TOTAL: 46
+# DOMAIN: 12
+# DOMAIN-SUFFIX: 40
+# TOTAL: 52
 
 DOMAIN,apd-pcdnwxlogin.teg.tencent-cloud.net
+DOMAIN,apd-pcdnwxstat.teg.tencent-cloud.net
+DOMAIN,btrace.qq.com
 DOMAIN,dldir1.qq.com
+DOMAIN,finder.video.qq.com
+DOMAIN,findermp.video.qq.com
 DOMAIN,slife.xy-asia.com
 DOMAIN,soup.v.qq.com
 DOMAIN,vweixinf.tc.qq.com
 DOMAIN,weixin110.qq.com
 DOMAIN,wup.imtt.qq.com
+DOMAIN,wxsmsdy.video.qq.com
 DOMAIN-SUFFIX,globaltenpay.com
 DOMAIN-SUFFIX,gtimg.cn
 DOMAIN-SUFFIX,gtimg.com
@@ -45,6 +50,7 @@ DOMAIN-SUFFIX,wechatpay.com.hk
 DOMAIN-SUFFIX,wechatpay.com.my
 DOMAIN-SUFFIX,weixin.com
 DOMAIN-SUFFIX,weixin.qq.com
+DOMAIN-SUFFIX,weixin.qq.com.cn
 DOMAIN-SUFFIX,weixinbridge.com
 DOMAIN-SUFFIX,weixinsxy.com
 DOMAIN-SUFFIX,wx.qq.com
