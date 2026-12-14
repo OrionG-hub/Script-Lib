@@ -1,4 +1,4 @@
-import { HttpError, reply, required, httpsBase, config, segments, allowed, apiRoot, upstream, readJson, safeEqual, rawLink } from './common.js';
+import { HttpError, reply, required, httpsBase, config, segments, allowed, apiRoot, upstream, readJson, safeEqual, rawLink, encodePath, isPrivateHost } from './common.js';
 import { repositoryInfo, giteaHeaders } from './raw.js';
 
 const HELP = '发送一个或多个 HTTP/HTTPS 链接（每行一条，最多 5 条）生成短链。普通网址已有自定义短链时会列出全部。\nGitea 文件或 Raw 代理链接使用文件名作为短码，私库自动携带 Raw Token。\n指定名称：/short 新名称 链接\n查询短链：/info 短码或短链\n更新目标：/update 短码或短链 新链接（支持多行批量，最多 5 条）\n刷新全部私库 Token：/update all\n删除短链：/del 短码或短链';
@@ -10,6 +10,9 @@ const MAX_LOOKUP_PAGES_FIRST = 3;
 const MAX_LOOKUP_PAGES_ALL = 5;
 const MAX_REFRESH_PAGES = 100;
 const MAX_BATCH_URLS = 5;
+const PROBE_TIMEOUT_MS = 8000;
+const MAX_PROBE_REDIRECTS = 5;
+const PROBE_USER_AGENT = 'Mozilla/5.0 (compatible; ShlinkReachabilityCheck/1.0)';
 async function send(env, chatId, messageId, text) {
     const token = required(env, 'TELEGRAM_BOT_TOKEN');
     const url = `https://api.telegram.org/bot${token}/sendMessage`;
@@ -39,6 +42,77 @@ function convertedLink(env, repo, file, ref, defaultBranch, requiresAuth) {
     if (requiresAuth) target.searchParams.set('token', required(env, 'TOKEN'));
     return { longUrl: target.href, private: requiresAuth, rawFile: true };
 }
+async function probeGiteaRaw(cfg, repo, file, ref, env, requiresAuth) {
+    const target = new URL(`${apiRoot(cfg, repo)}/raw/${encodePath(file)}`);
+    target.searchParams.set('ref', ref);
+    const headers = { ...giteaHeaders(env, requiresAuth), Accept: '*/*', Range: 'bytes=0-0' };
+    const response = await upstream(target.href, { method: 'GET', headers });
+    await response.body?.cancel();
+    if (response.status === 404) throw new HttpError('Gitea 上找不到该文件，未生成短链。', 404);
+    if (!response.ok && response.status !== 206 && response.status !== 416) {
+        throw new HttpError('Gitea 文件可达性检查失败。', 502);
+    }
+}
+function assertSafeProbeUrl(url, blockedOrigins) {
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
+        throw new HttpError('不允许探测内网、本地或内部服务地址。');
+    }
+    if (isPrivateHost(url.hostname) || blockedOrigins.has(url.origin)) {
+        throw new HttpError('不允许探测内网、本地或内部服务地址。');
+    }
+}
+async function fetchProbe(targetHref, method) {
+    const headers = { 'User-Agent': PROBE_USER_AGENT, Accept: '*/*' };
+    if (method === 'GET') headers.Range = 'bytes=0-0';
+    try {
+        return await fetch(targetHref, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    } catch {
+        throw new HttpError('原始链接无法访问或连接超时。', 502);
+    }
+}
+function nextRedirectUrl(response, current, hop) {
+    if (hop === MAX_PROBE_REDIRECTS) throw new HttpError('原始链接重定向次数过多。', 502);
+    const location = response.headers.get('Location');
+    if (!location) throw new HttpError('原始链接重定向地址无效。', 502);
+    try {
+        return new URL(location, current);
+    } catch {
+        throw new HttpError('原始链接重定向地址无效。', 502);
+    }
+}
+async function probeExternalUrl(urlString, env) {
+    const blockedOrigins = new Set();
+    if (typeof env.SHLINK_API_URL === 'string' && env.SHLINK_API_URL.trim()) {
+        try { blockedOrigins.add(new URL(httpsBase(env.SHLINK_API_URL)).origin); } catch { /* ignore invalid optional config */ }
+    }
+    let current = new URL(urlString);
+    for (let hop = 0; hop <= MAX_PROBE_REDIRECTS; hop++) {
+        assertSafeProbeUrl(current, blockedOrigins);
+        let response = await fetchProbe(current.href, 'HEAD');
+        if ([301, 302, 303, 307, 308].includes(response.status)) {
+            await response.body?.cancel();
+            current = nextRedirectUrl(response, current, hop);
+            continue;
+        }
+        if ([400, 403, 405, 501].includes(response.status)) {
+            await response.body?.cancel();
+            response = await fetchProbe(current.href, 'GET');
+            if ([301, 302, 303, 307, 308].includes(response.status)) {
+                await response.body?.cancel();
+                current = nextRedirectUrl(response, current, hop);
+                continue;
+            }
+        }
+        const status = response.status;
+        const cfMitigated = response.headers.get('cf-mitigated');
+        await response.body?.cancel();
+        if ((status >= 200 && status < 300) || status === 304 || status === 401 || status === 403 || status === 416 || status === 429 || (status === 503 && Boolean(cfMitigated))) {
+            return;
+        }
+        if (status === 404 || status === 410) throw new HttpError(`原始链接不可达（HTTP ${status}）。`, 404);
+        throw new HttpError(`原始链接不可达（HTTP ${status}）。`, 502);
+    }
+}
 export async function convert(input, env) {
     if (typeof input !== 'string' || /\s/.test(input.trim())) throw new HttpError('请单独发送一个完整链接。');
     let url;
@@ -50,6 +124,7 @@ export async function convert(input, env) {
     const base = new URL(httpsBase(required(env, 'GITEA_URL')));
     if (url.origin !== rawBase.origin && url.origin !== base.origin) {
         if (url.hostname === rawBase.hostname || url.hostname === base.hostname) throw new HttpError('请使用配置的 Gitea 或 Raw 代理地址。');
+        await probeExternalUrl(url.href, env);
         return { longUrl: url.href, private: false, rawFile: false };
     }
     const cfg = config(env);
@@ -61,7 +136,10 @@ export async function convert(input, env) {
         const info = await repositoryInfo(cfg, repo, env);
         const ref = url.searchParams.get('ref') ?? info.defaultBranch;
         if (!ref || ref.length > 1024 || /[\x00-\x1f\x7f]/.test(ref)) throw new HttpError('无效的 ref。');
-        return convertedLink(env, repo, files.join('/'), ref, info.defaultBranch, info.requiresAuth);
+        const filePath = files.join('/');
+        const result = convertedLink(env, repo, filePath, ref, info.defaultBranch, info.requiresAuth);
+        await probeGiteaRaw(cfg, repo, filePath, ref, env, info.requiresAuth);
+        return result;
     }
     const prefix = base.pathname.replace(/\/$/, '');
     if (!url.pathname.startsWith(`${prefix}/`)) throw new HttpError('请使用配置的 Gitea 地址。');
@@ -105,7 +183,9 @@ export async function convert(input, env) {
         }
     }
     if (kind === 'tag') ref = `refs/tags/${ref}`;
-    return convertedLink(env, repo, file, ref, kind === 'branch' ? info.defaultBranch : null, info.requiresAuth);
+    const result = convertedLink(env, repo, file, ref, kind === 'branch' ? info.defaultBranch : null, info.requiresAuth);
+    await probeGiteaRaw(cfg, repo, file, ref, env, info.requiresAuth);
+    return result;
 }
 export function shortName(longUrl, requested) {
     let name = requested;

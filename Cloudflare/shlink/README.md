@@ -12,6 +12,10 @@ Cloudflare Worker 代理 Gitea Raw 文件。通过 Telegram 私聊发送普通�
 - `/update all`：扫描 Shlink 中所有私库短链，一次完整地将全部旧 Token 批量更新为当前 `TOKEN`（已是最新会自动跳过）。
 - `/del 短码或短链`：删除指定短链。
 
+生成或更新短链前会自动检查目标可达性：
+- Gitea / Raw 文件链接会先通过 Gitea Raw API（`Range: bytes=0-0`）确认文件存在，文件不存在时直接拦截，不创建或更新短链。
+- 普通外部网址会先发起 `HEAD` 探测（若被目标拒绝则自动降级为 `GET Range: bytes=0-0`），内置 SSRF 防护（拦截初始地址及所有重定向跳转中的内网/回环/本地/元数据地址与内部服务域名），并兼容 `401` / `403` / `429` 及 Cloudflare Challenge 页面以避免误报。
+
 配置的 Gitea 和 Raw 代理站点支持以下文件链接：
 
 ```text

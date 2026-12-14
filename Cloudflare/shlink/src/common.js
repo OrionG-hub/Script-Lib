@@ -80,3 +80,38 @@ export function rawLink(env, repo, path, ref, defaultBranch) {
     if (ref !== defaultBranch) url.searchParams.set('ref', ref);
     return url.href;
 }
+function isPrivateIpv4(a, b, c) {
+    return a === 0
+        || a === 10
+        || (a === 100 && b >= 64 && b <= 127)
+        || a === 127
+        || (a === 169 && b === 254)
+        || (a === 172 && b >= 16 && b <= 31)
+        || (a === 192 && b === 0 && (c === 0 || c === 2))
+        || (a === 192 && b === 168)
+        || (a === 198 && (b === 18 || b === 19))
+        || (a === 198 && b === 51 && c === 100)
+        || (a === 203 && b === 0 && c === 113)
+        || a >= 224;
+}
+export function isPrivateHost(hostname) {
+    const host = typeof hostname === 'string' ? hostname.trim().toLowerCase().replace(/\.$/, '') : '';
+    if (!host || host === 'localhost' || /\.(localhost|local|internal|home\.arpa)$/.test(host)) return true;
+    if (host.startsWith('[') && host.endsWith(']')) {
+        const ip = host.slice(1, -1);
+        if (ip === '::' || ip === '::1' || /^f[cd][0-9a-f]{2}:/.test(ip) || /^fe[89ab][0-9a-f]:/.test(ip) || /^ff[0-9a-f]{2}:/.test(ip)) {
+            return true;
+        }
+        const v4Dotted = ip.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+        if (v4Dotted) return isPrivateIpv4(Number(v4Dotted[1]), Number(v4Dotted[2]), Number(v4Dotted[3]));
+        const v4Hex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+        if (v4Hex) {
+            const hi = parseInt(v4Hex[1], 16), lo = parseInt(v4Hex[2], 16);
+            return isPrivateIpv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
+        }
+        return false;
+    }
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) return isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]));
+    return !host.includes('.');
+}
