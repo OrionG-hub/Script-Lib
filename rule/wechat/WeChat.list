@@ -1,0 +1,47 @@
+# NAME: WeChat
+# DESC: 微信与海外 WeChat 直连域名规则集（自动同步 v2fly 与 Loyalsoldier，已剔除广告与低效 IP 关键词）
+# REPO: https://github.com/OrionG-hub/Script-Lib
+# DOMAIN: 4
+# DOMAIN-SUFFIX: 36
+# TOTAL: 40
+
+DOMAIN,dldir1.qq.com
+DOMAIN,slife.xy-asia.com
+DOMAIN,vweixinf.tc.qq.com
+DOMAIN,weixin110.qq.com
+DOMAIN-SUFFIX,globaltenpay.com
+DOMAIN-SUFFIX,gtimg.cn
+DOMAIN-SUFFIX,gtimg.com
+DOMAIN-SUFFIX,gtimg.com.cn
+DOMAIN-SUFFIX,iot-tencent.com
+DOMAIN-SUFFIX,map.qq.com
+DOMAIN-SUFFIX,qlogo.cn
+DOMAIN-SUFFIX,qpic.cn
+DOMAIN-SUFFIX,servicewechat.com
+DOMAIN-SUFFIX,tenpay.com
+DOMAIN-SUFFIX,tenpayglobal.com
+DOMAIN-SUFFIX,vweixinthumb.tc.qq.com
+DOMAIN-SUFFIX,wechat.com
+DOMAIN-SUFFIX,wechat.design
+DOMAIN-SUFFIX,wechat.org
+DOMAIN-SUFFIX,wechatapp.com
+DOMAIN-SUFFIX,wechatapp.us
+DOMAIN-SUFFIX,wechatauthdemo.com
+DOMAIN-SUFFIX,wechatdevelop.com
+DOMAIN-SUFFIX,wechatify.net
+DOMAIN-SUFFIX,wechatlegal.com
+DOMAIN-SUFFIX,wechatlegal.net
+DOMAIN-SUFFIX,wechatmessenger.com
+DOMAIN-SUFFIX,wechatmessenger.us
+DOMAIN-SUFFIX,wechatos.net
+DOMAIN-SUFFIX,wechatpay-global.com
+DOMAIN-SUFFIX,wechatpay.cn
+DOMAIN-SUFFIX,wechatpay.com
+DOMAIN-SUFFIX,wechatpay.com.hk
+DOMAIN-SUFFIX,wechatpay.com.my
+DOMAIN-SUFFIX,weixin.com
+DOMAIN-SUFFIX,weixin.qq.com
+DOMAIN-SUFFIX,weixinbridge.com
+DOMAIN-SUFFIX,weixinsxy.com
+DOMAIN-SUFFIX,wx.qq.com
+DOMAIN-SUFFIX,wxapp.tc.qq.com
