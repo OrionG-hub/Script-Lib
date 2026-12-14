@@ -25,6 +25,9 @@ SCRIPT_RAW_URL = (
 AMDC_SCRIPT_RAW_URL = (
     "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amdc.js"
 )
+PROFILE_SCRIPT_RAW_URL = (
+    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap-profile-clean.js"
+)
 QUIC_BLOCK_RULE = "AND,((DOMAIN-SUFFIX,amap.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP"
 ORION_EXTRA_MAP_LOCAL = (
     '^https?:\\/\\/.*\\.amap\\.com\\/ws\\/info_bff\\/contentFeed data-type=text data="{}" status-code=200 header="Content-Type:application/json"',
@@ -180,9 +183,14 @@ def parse_qx_rewrite(content: str, script_url: str) -> tuple[str | None, list[st
                 name = f"{base_name}_{suffix}"
                 suffix += 1
             seen_names.add(name)
+            target_script = (
+                PROFILE_SCRIPT_RAW_URL
+                if "profile/index/node" in normalize_pattern(pattern)
+                else script_url
+            )
             scripts.append(
                 f"{name} = type=http-response, pattern={pattern}, "
-                f"script-path={script_url}, requires-body=true"
+                f"script-path={target_script}, requires-body=true"
             )
         pending_comment = ""
 
