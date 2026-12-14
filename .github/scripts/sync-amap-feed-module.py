@@ -26,6 +26,10 @@ AMDC_SCRIPT_RAW_URL = (
     "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amdc.js"
 )
 QUIC_BLOCK_RULE = "AND,((DOMAIN-SUFFIX,amap.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP"
+ORION_EXTRA_MAP_LOCAL = (
+    '^https?:\\/\\/.*\\.amap\\.com\\/ws\\/info_bff\\/contentFeed data-type=text data="{}" status-code=200 header="Content-Type:application/json"',
+    '^https?:\\/\\/.*\\.amap\\.com\\/ws\\/faas\\/amap-navigation\\/task-platform\\/get-tasks data-type=text data="{}" status-code=200 header="Content-Type:application/json"',
+)
 DEFAULT_OUTPUT = Path("module/surge/amap/Amap-Remove-Ads.sgmodule")
 DEFAULT_JS_OUTPUT = Path("module/surge/amap/js/amap.js")
 
@@ -235,7 +239,7 @@ def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
         if not any(kw in normalize_pattern(line) for kw in KELEE_MAP_LOCAL_SKIP)
     ]
 
-    map_local = dedupe_keep_order([*qx_map_local, *extra_map_local])
+    map_local = dedupe_keep_order([*qx_map_local, *extra_map_local, *ORION_EXTRA_MAP_LOCAL])
     all_scripts = [
         f"amdc处理 = type=http-response, pattern=^https?:\\/\\/amdc\\.m\\.taobao\\.com, script-path={AMDC_SCRIPT_RAW_URL}, requires-body=true",
         *scripts,
