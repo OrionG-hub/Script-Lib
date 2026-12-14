@@ -7,7 +7,7 @@ Surge 模块，用于拦截 Apple Wi-Fi / 基站定位校验域名（`gs-loc`）
 在 Surge 中通过模块 URL 添加：
 
 ```text
-https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/ireloc/iReloc-Anti-Snapback.sgmodule
+https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ireloc/iReloc-Anti-Snapback.sgmodule
 ```
 
 ## 规则说明
