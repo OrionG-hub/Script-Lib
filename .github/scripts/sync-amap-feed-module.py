@@ -13,7 +13,7 @@ UPSTREAM_URL = (
     "https://raw.githubusercontent.com/QingRex/LoonKissSurge/refs/heads/main/"
     "Surge/Beta/%E9%AB%98%E5%BE%B7%E5%9C%B0%E5%9B%BE%E5%8E%BB%E5%B9%BF%E5%91%8A.beta.sgmodule"
 )
-DEFAULT_OUTPUT = Path("module/surge/amap/Amap-Feed-Block.sgmodule")
+DEFAULT_OUTPUT = Path("module/surge/amap/Amap-Remove-Ads.sgmodule")
 REQUEST_TIMEOUT = 30
 MAX_RETRIES = 3
 MAX_REDIRECTS = 5
@@ -59,7 +59,7 @@ EXCLUDE_KEYWORDS = (
     "promotion-web",
 )
 
-HEADER_TEMPLATE = """#!name=高德仅屏蔽动态与信息流
+HEADER_TEMPLATE = """#!name=高德去广告
 #!desc=仅屏蔽高德地图首页底部信息流、附近动态、发现推荐及社交消息推送（每日自动同步上游规则）
 #!author=RuCu6, kelv1n1n, 可莉🅥 (Upstream) / Orion (Subset)
 #!icon=https://raw.githubusercontent.com/luestr/IconResource/main/App_icon/120px/Amap.png

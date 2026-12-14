@@ -1,4 +1,4 @@
-# 高德仅屏蔽动态与信息流
+# 高德去广告
 
 Surge 模块，从上游可莉（RuCu6 / kelv1n1n）高德去广告模块中仅提取与**朋友圈式动态、附近推荐、首页底部信息流及社交推送**相关的规则，保留正常的地图导航、搜索、打车、我的等基础功能。
 
@@ -7,7 +7,7 @@ Surge 模块，从上游可莉（RuCu6 / kelv1n1n）高德去广告模块中仅�
 在 Surge 中通过模块 URL 添加（需开启 MitM 并信任 CA 证书）：
 
 ```text
-https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/Amap-Feed-Block.sgmodule
+https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/Amap-Remove-Ads.sgmodule
 ```
 
 ## 自动更新机制
