@@ -1,4 +1,4 @@
-"""Sync clean, conflict-free WeChat domain and IP rulesets from active upstreams."""
+"""Sync clean WeChat domain and IP rulesets from upstream sources."""
 
 import argparse
 import datetime as dt
@@ -16,12 +16,6 @@ UPSTREAM_V2FLY_TENCENT_URL = (
 )
 UPSTREAM_LOYALSOLDIER_DIRECT_URL = (
     "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt"
-)
-UPSTREAM_SUKKA_DOMAIN_REJECT_URL = (
-    "https://ruleset.skk.moe/List/domainset/reject.conf"
-)
-UPSTREAM_SUKKA_NONIP_REJECT_URL = (
-    "https://ruleset.skk.moe/List/non_ip/reject.conf"
 )
 UPSTREAM_BLACKMATRIX7_WECHAT_URL = (
     "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/WeChat/WeChat.list"
@@ -57,47 +51,6 @@ OFFICIAL_LOYALSOLDIER_RE = re.compile(
 )
 
 IPV4_PREFIX_KEYWORD_RE = re.compile(r"^DOMAIN-KEYWORD,(\d{1,3}\.\d{1,3}\.\d{1,3})\.$")
-
-CURATED_EXACT_DOMAINS = (
-    "dldir1.qq.com",
-    "slife.xy-asia.com",
-    "vweixinf.tc.qq.com",
-    "weixin110.qq.com",
-)
-
-CURATED_SUFFIX_DOMAINS = (
-    "iot-tencent.com",
-    "lbs.gtimg.com",
-    "map.qq.com",
-    "qlogo.cn",
-    "qpic.cn",
-    "servicewechat.com",
-    "tenpay.com",
-    "tenpayglobal.com",
-    "vweixinthumb.tc.qq.com",
-    "wechat.com",
-    "wechatapp.com",
-    "wechatlegal.net",
-    "wechatos.net",
-    "wechatpay.cn",
-    "wechatpay.com",
-    "weixin.com",
-    "weixin.qq.com",
-    "weixinbridge.com",
-    "weixinsxy.com",
-    "wx.gtimg.com",
-    "wx.qq.com",
-    "wxapp.tc.qq.com",
-)
-
-EXCLUDED_DOMAINS = frozenset({
-    "wup.imtt.qq.com",
-    "soup.v.qq.com",
-    "apd-pcdnwxlogin.teg.tencent-cloud.net",
-    "up-hl.3g.qq.com",
-    "yun-hl.3g.qq.com",
-    "wxs.qq.com",
-})
 
 
 def fetch_text(url: str) -> str:
@@ -150,41 +103,16 @@ def fetch_text(url: str) -> str:
     raise RuntimeError(f"Failed to fetch {url}: {last_err}") from last_err
 
 
-def parse_sukka_reject_domains(domainset_text: str, nonip_text: str) -> set[str]:
-    """Collect rejected domains and suffixes from Sukka rulesets."""
-    rejected: set[str] = set()
-    for line in domainset_text.splitlines():
-        s = line.strip().lower()
-        if s and not s.startswith("#"):
-            rejected.add(s.lstrip("."))
-    for line in nonip_text.splitlines():
-        s = line.strip()
-        if s.startswith(("DOMAIN,", "DOMAIN-SUFFIX,")):
-            rejected.add(s.split(",")[1].strip().lower())
-    return rejected
-
-
-def is_rejected(domain: str, rejected: set[str]) -> bool:
-    dom = domain.lower()
-    if dom in EXCLUDED_DOMAINS or dom in rejected:
-        return True
-    parts = dom.split(".")
-    for i in range(1, len(parts)):
-        if ".".join(parts[i:]) in rejected:
-            return True
-    return False
-
-
 def parse_v2fly_tencent(content: str) -> tuple[set[str], set[str]]:
-    """Extract non-ad WeChat/Tenpay domains from v2fly domain-list-community."""
+    """Extract WeChat/Tenpay domains from v2fly domain-list-community."""
     exact: set[str] = set()
     suffix: set[str] = set()
     for raw_line in content.splitlines():
         line = raw_line.split("#", 1)[0].strip()
-        if not line or "@ads" in line:
+        if not line:
             continue
         token = line.split()[0].lower()
-        if token.startswith("regexp:") or token.startswith("include:") or token.startswith("keyword:"):
+        if token.startswith(("regexp:", "include:", "keyword:")):
             continue
         is_full = token.startswith("full:")
         dom = token.removeprefix("full:").removeprefix("domain:")
@@ -210,6 +138,24 @@ def parse_loyalsoldier_wechat(content: str) -> set[str]:
     return suffix
 
 
+def parse_blackmatrix7_domains(content: str) -> tuple[set[str], set[str]]:
+    """Extract DOMAIN and DOMAIN-SUFFIX entries from blackmatrix7 WeChat.list."""
+    exact: set[str] = set()
+    suffix: set[str] = set()
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip().lower() for p in line.split(",")]
+        if len(parts) < 2:
+            continue
+        if parts[0] == "domain":
+            exact.add(parts[1])
+        elif parts[0] == "domain-suffix":
+            suffix.add(parts[1])
+    return exact, suffix
+
+
 def covered_by_suffix(domain: str, suffix_set: set[str]) -> bool:
     parts = domain.split(".")
     for i in range(len(parts)):
@@ -221,18 +167,15 @@ def covered_by_suffix(domain: str, suffix_set: set[str]) -> bool:
 def build_ruleset(
     v2fly_tencent: str,
     loyalsoldier_direct: str,
-    sukka_domain_reject: str,
-    sukka_nonip_reject: str,
+    blackmatrix7_wechat: str,
 ) -> str:
-    """Build clean cross-client classical WeChat ruleset without ad domains or IP keywords."""
-    rejected = parse_sukka_reject_domains(sukka_domain_reject, sukka_nonip_reject)
+    """Build clean cross-client classical WeChat domain ruleset without IP keywords."""
     v2_exact, v2_suffix = parse_v2fly_tencent(v2fly_tencent)
     loyal_suffix = parse_loyalsoldier_wechat(loyalsoldier_direct)
+    bm7_exact, bm7_suffix = parse_blackmatrix7_domains(blackmatrix7_wechat)
 
-    all_suffix = {
-        d for d in (*CURATED_SUFFIX_DOMAINS, *v2_suffix, *loyal_suffix)
-        if not is_rejected(d, rejected)
-    }
+    all_suffix = v2_suffix | loyal_suffix | bm7_suffix
+    # Drop redundant subdomain suffixes already covered by a parent suffix.
     minimal_suffix = sorted(
         d for d in all_suffix
         if not any(d != parent and d.endswith(f".{parent}") for parent in all_suffix)
@@ -240,16 +183,16 @@ def build_ruleset(
     minimal_suffix_set = set(minimal_suffix)
 
     minimal_exact = sorted(
-        d for d in (*CURATED_EXACT_DOMAINS, *v2_exact)
-        if not is_rejected(d, rejected) and not covered_by_suffix(d, minimal_suffix_set)
+        d for d in (v2_exact | bm7_exact)
+        if not covered_by_suffix(d, minimal_suffix_set)
     )
 
-    if len(minimal_suffix) < 15:
+    if len(minimal_suffix) < 20:
         raise ValueError(f"Upstream parse sanity check failed: suffix count={len(minimal_suffix)}")
 
     lines = [
         "# NAME: WeChat",
-        "# DESC: 微信与海外 WeChat 直连域名规则集（自动同步 v2fly 与 Loyalsoldier，已剔除广告与低效 IP 关键词）",
+        "# DESC: 微信与海外 WeChat 直连域名规则集（自动同步 v2fly、Loyalsoldier 与经典微信域名，纯域名不耦合去广告且无低效 IP 关键词）",
         "# REPO: https://github.com/OrionG-hub/Script-Lib",
         f"# DOMAIN: {len(minimal_exact)}",
         f"# DOMAIN-SUFFIX: {len(minimal_suffix)}",
@@ -324,8 +267,6 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Sync clean WeChat domain and IP rulesets.")
     parser.add_argument("--v2fly-url", default=UPSTREAM_V2FLY_TENCENT_URL)
     parser.add_argument("--loyalsoldier-url", default=UPSTREAM_LOYALSOLDIER_DIRECT_URL)
-    parser.add_argument("--sukka-domain-reject-url", default=UPSTREAM_SUKKA_DOMAIN_REJECT_URL)
-    parser.add_argument("--sukka-nonip-reject-url", default=UPSTREAM_SUKKA_NONIP_REJECT_URL)
     parser.add_argument("--blackmatrix7-url", default=UPSTREAM_BLACKMATRIX7_WECHAT_URL)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--ip-output", type=Path, default=DEFAULT_IP_OUTPUT)
@@ -333,11 +274,9 @@ def main(argv: list[str]) -> int:
 
     v2fly_text = fetch_text(args.v2fly_url)
     loyalsoldier_text = fetch_text(args.loyalsoldier_url)
-    sukka_domain_reject = fetch_text(args.sukka_domain_reject_url)
-    sukka_nonip_reject = fetch_text(args.sukka_nonip_reject_url)
     bm7_text = fetch_text(args.blackmatrix7_url)
 
-    rendered = build_ruleset(v2fly_text, loyalsoldier_text, sukka_domain_reject, sukka_nonip_reject)
+    rendered = build_ruleset(v2fly_text, loyalsoldier_text, bm7_text)
     rendered_ip = build_ip_ruleset(bm7_text)
 
     changed = write_if_changed(args.output, rendered)
