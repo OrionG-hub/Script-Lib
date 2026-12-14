@@ -69,7 +69,7 @@ GETAPPMSGAD_MAP_LOCAL = (
 )
 
 ORION_EXTRA_MAP_LOCAL = (
-    '^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad)(?:\\?|$) '
+    '^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad|searchkeywordreport)(?:\\?|$) '
     'data-type=text data="{}" status-code=200 header="Content-Type:application/json"',
     '^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/relatedsearchword(?:\\?|$) '
     'data-type=text data="{}" status-code=200 header="Content-Type:application/json"',

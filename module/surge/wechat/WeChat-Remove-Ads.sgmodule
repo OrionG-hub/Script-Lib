@@ -25,7 +25,7 @@ DOMAIN-KEYWORD,wxsnsdy,REJECT,extended-matching,pre-matching
 
 [Map Local]
 ^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgad(?:\?|$) data-type=text data="{\"base_resp\":{\"ret\":0,\"errmsg\":\"ok\"},\"advertisement_num\":0,\"advertisement_info\":[]}" status-code=200 header="Content-Type:application/json"
-^https?:\/\/mp\.weixin\.qq\.com\/mp\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad)(?:\?|$) data-type=text data="{}" status-code=200 header="Content-Type:application/json"
+^https?:\/\/mp\.weixin\.qq\.com\/mp\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad|searchkeywordreport)(?:\?|$) data-type=text data="{}" status-code=200 header="Content-Type:application/json"
 ^https?:\/\/mp\.weixin\.qq\.com\/mp\/relatedsearchword(?:\?|$) data-type=text data="{}" status-code=200 header="Content-Type:application/json"
 
 [Script]

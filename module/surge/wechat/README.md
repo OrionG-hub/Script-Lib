@@ -2,7 +2,7 @@
 
 Surge 模块，合并上游 `Choler` / `NobyDa`、`RuCu6` 与可莉（`QingRex/LoonKissSurge`）规则，**配套 JS 脚本镜像托管在本仓库中**，重点清理：
 
-- **公众号文章**：文中广告、底部广告、CPS 带货返佣卡片、底部瀑布流推荐（`masonryfeed`）、相关阅读/相关搜索及广告上报
+- **公众号文章**：文中广告、底部广告、CPS 带货返佣卡片、底部瀑布流推荐（`masonryfeed`）、相关阅读/相关搜索、广告及搜索词上报（`searchkeywordreport`）
 - **扩展响应净化**：对 `/mp/getappmsgext` 进行 JSON 字段级去广告清理（保留阅读量/点赞数等交互数据）
 - **微信核心广告域名与遥测**：阻断 `wxs.qq.com`、`wxsnsdy*`、`wxsmsdy.video.qq.com`、`wetelemetry.weixin.qq.com`、微信 HTTPDNS 与 `mp.weixin.qq.com` QUIC 回退
 
