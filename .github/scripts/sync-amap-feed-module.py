@@ -22,6 +22,10 @@ UPSTREAM_KELEE_SURGE_URL = (
 SCRIPT_RAW_URL = (
     "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap.js"
 )
+AMDC_SCRIPT_RAW_URL = (
+    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amdc.js"
+)
+QUIC_BLOCK_RULE = "AND,((DOMAIN-SUFFIX,amap.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP"
 DEFAULT_OUTPUT = Path("module/surge/amap/Amap-Remove-Ads.sgmodule")
 DEFAULT_JS_OUTPUT = Path("module/surge/amap/js/amap.js")
 
@@ -216,11 +220,14 @@ def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
     update_time, url_rewrites, qx_map_local, scripts = parse_qx_rewrite(qx_rewrite, script_url)
     kelee_sections = parse_sgmodule_sections(kelee_surge)
 
-    rules = [
-        line
-        for line in kelee_sections.get("Rule", [])
-        if "amap.com" in line.lower()
-    ]
+    rules = dedupe_keep_order([
+        QUIC_BLOCK_RULE,
+        *[
+            line
+            for line in kelee_sections.get("Rule", [])
+            if "amap.com" in line.lower()
+        ],
+    ])
     body_rewrites = kelee_sections.get("Body Rewrite", [])
     extra_map_local = [
         line
@@ -229,6 +236,10 @@ def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
     ]
 
     map_local = dedupe_keep_order([*qx_map_local, *extra_map_local])
+    all_scripts = [
+        f"amdc处理 = type=http-response, pattern=^https?:\\/\\/amdc\\.m\\.taobao\\.com, script-path={AMDC_SCRIPT_RAW_URL}, requires-body=true",
+        *scripts,
+    ]
     if not map_local or not scripts:
         raise ValueError(
             f"Upstream parse sanity check failed: map_local={len(map_local)}, scripts={len(scripts)}"
@@ -243,8 +254,8 @@ def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
         ("URL Rewrite", url_rewrites),
         ("Body Rewrite", body_rewrites),
         ("Map Local", map_local),
-        ("Script", scripts),
-        ("MITM", ["hostname = %APPEND% *.amap.com"]),
+        ("Script", all_scripts),
+        ("MITM", ["hostname = %APPEND% *.amap.com, amdc.m.taobao.com"]),
     ]
     for title, items in section_blocks:
         if items:

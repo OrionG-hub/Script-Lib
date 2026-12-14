@@ -8,7 +8,7 @@ Surge 模块，合并上游 `ddgksf2013` 与可莉（`QingRex/LoonKissSurge`）�
 
 ## 安装
 
-在 Surge 中通过模块 URL 添加（需开启 `*.amap.com` MitM 并信任 CA 证书；首次启用后请划掉重启高德地图）：
+在 Surge 中通过模块 URL 添加（需开启 `*.amap.com`、`amdc.m.taobao.com` MitM 并信任 CA 证书；由于高德会本地缓存「我的」页面布局，若开启后仍残留，请卸载重装或清空缓存后再打开）：
 
 ```text
 https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/Amap-Remove-Ads.sgmodule
