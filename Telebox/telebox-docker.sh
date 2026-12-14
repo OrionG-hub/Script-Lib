@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # TeleBox Docker Compose 一键安装脚本
+# Author: Orion
 # Version: 2.3.0
 
 if [[ $EUID -ne 0 ]]; then

@@ -1,5 +1,6 @@
 #!name=谷歌中国重定向
 #!desc=将 g.cn、google.cn 及其 www 域名重定向到 www.google.com，保留路径和参数，避免误匹配其他域名。
+#!author=Orion
 
 [URL Rewrite]
 ^https?://(?:www\.)?(?:g|google)\.cn(?::(?:80|443))?(?=[/?#]|$) https://www.google.com 307

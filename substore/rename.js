@@ -3,6 +3,7 @@
  * - 输出：国旗 国家/地区缩写 序号 [倍率] [DIP] - 机场名
  * - 先按机场分组，再在机场内按国家/地区连续编号和集中排序
  * - 实验性节点固定为 0.2x
+ * @author Orion
  */
 // noinspection JSUnusedGlobalSymbols
 const COMMON_SCRIPT_VERSION = '20260702-1';

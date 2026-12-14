@@ -1,3 +1,8 @@
+/**
+ * Lsky Pro Telegram Bot (Cloudflare Worker)
+ * @author Orion
+ */
+
 // 单个图片/文件默认最大 20 MB；Cloudflare Worker 不适合可靠中转超大文件
 const DEFAULT_MAX_FILE_MB = 25;
 

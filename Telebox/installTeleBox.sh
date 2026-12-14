@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # TeleBox 实例管理安装脚本
 # 适用于 Debian / Ubuntu 体系
+# Author: Orion
 
 set -euo pipefail
 

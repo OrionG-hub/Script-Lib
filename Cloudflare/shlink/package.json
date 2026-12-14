@@ -1,6 +1,7 @@
 {
   "name": "shlink",
   "version": "1.0.0",
+  "author": "Orion",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.13" },

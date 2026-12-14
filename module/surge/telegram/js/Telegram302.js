@@ -1,6 +1,7 @@
 /**
  * Telegram302: Surge t.me -> Telegram 客户端重定向
  * 客户端名称由模块参数 CLIENT 通过 $argument 传入。
+ * @author pandaX (Upstream) / Orion
  */
 
 const SCHEME = {

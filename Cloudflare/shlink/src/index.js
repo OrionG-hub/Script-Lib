@@ -1,3 +1,7 @@
+/**
+ * Shlink & Gitea Raw Proxy (Cloudflare Worker)
+ * @author Orion
+ */
 import { HttpError, reply } from './common.js';
 import { raw } from './raw.js';
 import { webhook } from './bot.js';

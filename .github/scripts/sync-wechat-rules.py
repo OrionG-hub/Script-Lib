@@ -1,8 +1,9 @@
-"""Sync a clean, conflict-free WeChat Surge/Clash classical ruleset from active upstreams."""
+"""Sync clean, conflict-free WeChat domain and IP rulesets from active upstreams."""
 
 import argparse
 import datetime as dt
 import http.client
+import ipaddress
 from pathlib import Path
 import re
 import ssl
@@ -22,8 +23,12 @@ UPSTREAM_SUKKA_DOMAIN_REJECT_URL = (
 UPSTREAM_SUKKA_NONIP_REJECT_URL = (
     "https://ruleset.skk.moe/List/non_ip/reject.conf"
 )
+UPSTREAM_BLACKMATRIX7_WECHAT_URL = (
+    "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/WeChat/WeChat.list"
+)
 
 DEFAULT_OUTPUT = Path("rule/wechat/WeChat.list")
+DEFAULT_IP_OUTPUT = Path("rule/wechat/WeChat-IP.list")
 
 REQUEST_TIMEOUT = 30
 MAX_RETRIES = 3
@@ -50,6 +55,8 @@ OFFICIAL_LOYALSOLDIER_RE = re.compile(
     r"|globaltenpay\.com"
     r")$"
 )
+
+IPV4_PREFIX_KEYWORD_RE = re.compile(r"^DOMAIN-KEYWORD,(\d{1,3}\.\d{1,3}\.\d{1,3})\.$")
 
 CURATED_EXACT_DOMAINS = (
     "dldir1.qq.com",
@@ -226,7 +233,6 @@ def build_ruleset(
         d for d in (*CURATED_SUFFIX_DOMAINS, *v2_suffix, *loyal_suffix)
         if not is_rejected(d, rejected)
     }
-    # Drop redundant subdomain suffixes already covered by a parent suffix in all_suffix.
     minimal_suffix = sorted(
         d for d in all_suffix
         if not any(d != parent and d.endswith(f".{parent}") for parent in all_suffix)
@@ -256,6 +262,55 @@ def build_ruleset(
     return "\n".join(lines)
 
 
+def build_ip_ruleset(blackmatrix7_wechat: str) -> str:
+    """Build standalone WeChat IP/ASN ruleset for configs without china_ip rules."""
+    v4_nets: list[ipaddress.IPv4Network] = []
+    v6_nets: list[ipaddress.IPv6Network] = []
+    asns: list[str] = []
+
+    for raw_line in blackmatrix7_wechat.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        kw_match = IPV4_PREFIX_KEYWORD_RE.fullmatch(line)
+        if kw_match:
+            v4_nets.append(ipaddress.IPv4Network(f"{kw_match.group(1)}.0/24", strict=False))
+            continue
+        parts = [p.strip() for p in line.split(",")]
+        rule_type = parts[0].upper()
+        if rule_type == "IP-CIDR" and len(parts) >= 2:
+            v4_nets.append(ipaddress.IPv4Network(parts[1], strict=False))
+        elif rule_type == "IP-CIDR6" and len(parts) >= 2:
+            v6_nets.append(ipaddress.IPv6Network(parts[1], strict=False))
+        elif rule_type == "IP-ASN" and len(parts) >= 2 and parts[1].isdigit():
+            if parts[1] not in asns:
+                asns.append(parts[1])
+
+    collapsed_v4 = list(ipaddress.collapse_addresses(v4_nets))
+    collapsed_v6 = list(ipaddress.collapse_addresses(v6_nets))
+
+    if not collapsed_v4 or not collapsed_v6:
+        raise ValueError(
+            f"Upstream IP parse sanity check failed: v4={len(collapsed_v4)}, v6={len(collapsed_v6)}"
+        )
+
+    lines = [
+        "# NAME: WeChat-IP",
+        "# DESC: 微信直连 IP 与 ASN 规则集（将旧版 IP 关键词规范化为 /24 CIDR，供无 china_ip 规则的配置在 IP 段选用）",
+        "# REPO: https://github.com/OrionG-hub/Script-Lib",
+        f"# IP-CIDR: {len(collapsed_v4)}",
+        f"# IP-CIDR6: {len(collapsed_v6)}",
+        f"# IP-ASN: {len(asns)}",
+        f"# TOTAL: {len(collapsed_v4) + len(collapsed_v6) + len(asns)}",
+        "",
+        *[f"IP-CIDR,{net},no-resolve" for net in collapsed_v4],
+        *[f"IP-CIDR6,{net},no-resolve" for net in collapsed_v6],
+        *[f"IP-ASN,{asn},no-resolve" for asn in asns],
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def write_if_changed(path: Path, content: str) -> bool:
     """Write UTF-8 file only when content differs."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -266,22 +321,32 @@ def write_if_changed(path: Path, content: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Sync clean WeChat ruleset from active upstreams.")
+    parser = argparse.ArgumentParser(description="Sync clean WeChat domain and IP rulesets.")
     parser.add_argument("--v2fly-url", default=UPSTREAM_V2FLY_TENCENT_URL)
     parser.add_argument("--loyalsoldier-url", default=UPSTREAM_LOYALSOLDIER_DIRECT_URL)
     parser.add_argument("--sukka-domain-reject-url", default=UPSTREAM_SUKKA_DOMAIN_REJECT_URL)
     parser.add_argument("--sukka-nonip-reject-url", default=UPSTREAM_SUKKA_NONIP_REJECT_URL)
+    parser.add_argument("--blackmatrix7-url", default=UPSTREAM_BLACKMATRIX7_WECHAT_URL)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--ip-output", type=Path, default=DEFAULT_IP_OUTPUT)
     args = parser.parse_args(argv)
 
     v2fly_text = fetch_text(args.v2fly_url)
     loyalsoldier_text = fetch_text(args.loyalsoldier_url)
     sukka_domain_reject = fetch_text(args.sukka_domain_reject_url)
     sukka_nonip_reject = fetch_text(args.sukka_nonip_reject_url)
+    bm7_text = fetch_text(args.blackmatrix7_url)
 
     rendered = build_ruleset(v2fly_text, loyalsoldier_text, sukka_domain_reject, sukka_nonip_reject)
+    rendered_ip = build_ip_ruleset(bm7_text)
+
     changed = write_if_changed(args.output, rendered)
-    print(f"Sync complete ({dt.date.today()}): ruleset={'updated' if changed else 'unchanged'}")
+    ip_changed = write_if_changed(args.ip_output, rendered_ip)
+    print(
+        f"Sync complete ({dt.date.today()}): "
+        f"domain={'updated' if changed else 'unchanged'}, "
+        f"ip={'updated' if ip_changed else 'unchanged'}"
+    )
     return 0
 
 

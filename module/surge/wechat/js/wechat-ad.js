@@ -1,6 +1,7 @@
 /**
  * wechat-ad.js: 微信公众号文章响应体去广告净化脚本
  * 自动同步上游 NobyDa/Wechat.js 并扩展清理 getappmsgext 中的广告与带货字段
+ * @author NobyDa (Upstream) / Orion
  */
 
 const AD_FIELD_DEFAULTS = {

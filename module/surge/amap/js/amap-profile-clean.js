@@ -1,4 +1,7 @@
-// Clean AMap "我的" (profile/index/nodefaas*) response: keep core order card only and strip task/promo/feed data.
+/**
+ * Clean AMap "我的" (profile/index/nodefaas*) response: keep core order card only and strip task/promo/feed data.
+ * @author Orion
+ */
 const PROMO_KEYS = [
   "tipData",
   "task",

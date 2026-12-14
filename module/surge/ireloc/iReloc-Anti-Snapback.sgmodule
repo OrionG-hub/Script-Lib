@@ -1,5 +1,6 @@
 #!name=iReloc Anti-Snapback
 #!desc=屏蔽 Apple Wi-Fi/基站定位校验域名（gs-loc），在不影响苹果地图的情况下稳定远距离虚拟定位、防止回弹。
+#!author=Orion
 
 [Rule]
 DOMAIN-SUFFIX,gs-loc.apple.com,REJECT

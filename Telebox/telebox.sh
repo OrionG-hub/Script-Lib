@@ -1,6 +1,7 @@
 #!/bin/bash
 # TeleBox 安装脚本（只清理 TeleBox 自身配置）
 # 适用于 Debian / Ubuntu
+# Author: Orion
 
 set -euo pipefail
 

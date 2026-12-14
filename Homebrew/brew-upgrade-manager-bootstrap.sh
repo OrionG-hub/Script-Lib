@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 目标：下载远程升级脚本、执行、销毁临时文件
+# Author: Orion
 set -euo pipefail
 
 if [[ -t 1 ]]; then

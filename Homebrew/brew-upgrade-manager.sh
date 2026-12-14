@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Homebrew 智能升级脚本（失败隔离、选择性重试与性能优化版）
+# Author: Orion
 
 set -euo pipefail
 
