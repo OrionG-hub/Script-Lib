@@ -1,4 +1,4 @@
-"""Sync a focused Amap feed/moments-blocking Surge module from upstream."""
+"""Sync a focused Amap feed/moments-blocking Surge module and JS from upstream."""
 
 import argparse
 import http.client
@@ -9,11 +9,18 @@ import sys
 import time
 from urllib.parse import quote, urljoin, urlsplit
 
-UPSTREAM_URL = (
-    "https://raw.githubusercontent.com/QingRex/LoonKissSurge/refs/heads/main/"
-    "Surge/Beta/%E9%AB%98%E5%BE%B7%E5%9C%B0%E5%9B%BE%E5%8E%BB%E5%B9%BF%E5%91%8A.beta.sgmodule"
+UPSTREAM_REWRITE_URL = (
+    "https://raw.githubusercontent.com/ddgksf2013/Rewrite/refs/heads/master/AdBlock/AmapAds.conf"
+)
+UPSTREAM_SCRIPT_URL = (
+    "https://raw.githubusercontent.com/ddgksf2013/Scripts/refs/heads/master/amap.js"
+)
+SCRIPT_RAW_URL = (
+    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap.js"
 )
 DEFAULT_OUTPUT = Path("module/surge/amap/Amap-Remove-Ads.sgmodule")
+DEFAULT_JS_OUTPUT = Path("module/surge/amap/js/amap.js")
+
 REQUEST_TIMEOUT = 30
 MAX_RETRIES = 3
 MAX_REDIRECTS = 5
@@ -41,27 +48,23 @@ FEED_URL_KEYWORDS = (
     "circle",
 )
 
-SCRIPT_NAME_KEYWORDS = (
-    "附近",
-    "动态",
-    "信息流",
-    "朋友圈",
-    "扫街",
-    "社交",
-    "首页",
-)
-
 EXCLUDE_KEYWORDS = (
     "usr-profile-fc",
+    "nodefaas",
+    "splash_screen",
     "ridewalk-end",
     "m5-zb.amap.com",
     "boss/",
     "promotion-web",
+    "route-plan",
+    "new_hotword",
+    "weather",
+    "ads_attribution",
 )
 
 HEADER_TEMPLATE = """#!name=高德去广告
-#!desc=仅屏蔽高德地图首页底部信息流、附近动态、发现推荐及社交消息推送（每日自动同步上游规则）
-#!author=RuCu6, kelv1n1n, 可莉🅥 (Upstream) / Orion (Subset)
+#!desc=仅屏蔽高德地图首页底部信息流、附近动态、发现推荐及社交消息推送（每日自动同步上游规则与脚本）
+#!author=ddgksf2013 (Upstream) / Orion (Subset)
 #!icon=https://raw.githubusercontent.com/luestr/IconResource/main/App_icon/120px/Amap.png
 #!category=去广告
 #!openUrl=https://apps.apple.com/app/id461703208
@@ -118,64 +121,88 @@ def fetch_text(url: str) -> str:
     raise RuntimeError(f"Failed to fetch {url}: {last_err}") from last_err
 
 
-def parse_sgmodule(content: str) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Parse Surge module metadata headers and [Section] line lists."""
-    meta: dict[str, str] = {}
-    sections: dict[str, list[str]] = {}
-    current_section: str | None = None
+def is_feed_pattern(pattern: str) -> bool:
+    """Return True if a URL regex targets Amap social feed, nearby, or home cards."""
+    normalized = pattern.lower().replace("\\/", "/").replace("\\.", ".")
+    if any(kw in normalized for kw in EXCLUDE_KEYWORDS):
+        return False
+    return any(kw in normalized for kw in FEED_URL_KEYWORDS)
+
+
+def clean_rule_name(comment: str, fallback: str) -> str:
+    """Extract a clean Surge script name from an upstream QX comment line."""
+    name = re.sub(r"^#\s*>\s*", "", comment).strip()
+    name = re.sub(r"@\S+$", "", name).strip()
+    name = re.sub(r"^高德地图[_-]?", "", name).strip()
+    return name or fallback
+
+
+def parse_qx_rewrite(content: str, script_url: str) -> tuple[str | None, list[str], list[str]]:
+    """Parse QX rewrite rules into Surge [Map Local] and [Script] lines."""
+    update_time: str | None = None
+    map_local: list[str] = []
+    scripts: list[str] = []
+    pending_comment = ""
+    seen_names: set[str] = set()
 
     for raw_line in content.splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        if line.startswith("#!"):
-            if "=" in line:
-                key, value = line[2:].split("=", 1)
-                meta[key.strip()] = value.strip()
+        time_match = re.match(r"^//\s*@UpdateTime\s+(.+)$", line)
+        if time_match:
+            update_time = time_match.group(1).strip()
+            continue
+        if line.startswith("//"):
+            continue
+        if line.startswith("# >"):
+            pending_comment = line
             continue
         if line.startswith("#"):
             continue
-        section_match = re.fullmatch(r"\[([^\]]+)\]", line)
-        if section_match:
-            current_section = section_match.group(1).strip()
-            sections.setdefault(current_section, [])
+
+        parts = line.split()
+        if len(parts) < 3 or parts[1] != "url":
+            pending_comment = ""
             continue
-        if current_section is not None:
-            sections[current_section].append(line)
 
-    return meta, sections
+        pattern, action = parts[0], parts[2]
+        if not is_feed_pattern(pattern):
+            pending_comment = ""
+            continue
+
+        if action in {"reject-dict", "reject-200"}:
+            map_local.append(
+                f'{pattern} data-type=text data="{{}}" status-code=200 header="Content-Type:application/json"'
+            )
+        elif action == "script-response-body":
+            base_name = clean_rule_name(pending_comment, f"高德动态净化_{len(scripts) + 1}")
+            name = base_name
+            suffix = 2
+            while name in seen_names:
+                name = f"{base_name}_{suffix}"
+                suffix += 1
+            seen_names.add(name)
+            scripts.append(
+                f"{name} = type=http-response, pattern={pattern}, "
+                f"script-path={script_url}, requires-body=true"
+            )
+        pending_comment = ""
+
+    return update_time, map_local, scripts
 
 
-def is_feed_line(line: str, *, check_script_name: bool = False) -> bool:
-    """Return True if a rule/script line targets Amap social feed, nearby, or home cards."""
-    normalized = line.lower().replace("\\/", "/").replace("\\.", ".")
-    if any(kw in normalized for kw in EXCLUDE_KEYWORDS):
-        return False
-    if any(kw in normalized for kw in FEED_URL_KEYWORDS):
-        return True
-    if check_script_name and "=" in line:
-        name = line.split("=", 1)[0].strip()
-        return any(kw in name for kw in SCRIPT_NAME_KEYWORDS)
-    return False
-
-
-def build_module(upstream_content: str) -> str:
-    """Build the focused Amap feed-blocking .sgmodule from upstream content."""
-    meta, sections = parse_sgmodule(upstream_content)
-
-    map_local = [line for line in sections.get("Map Local", []) if is_feed_line(line)]
-    scripts = [line for line in sections.get("Script", []) if is_feed_line(line, check_script_name=True)]
-    mitm = [line for line in sections.get("MITM", []) if line.lower().startswith("hostname")]
-
-    if not map_local or not scripts or not mitm:
+def build_module(upstream_rewrite: str, script_url: str) -> str:
+    """Build the focused Amap Surge .sgmodule from upstream QX rewrite content."""
+    update_time, map_local, scripts = parse_qx_rewrite(upstream_rewrite, script_url)
+    if not map_local or not scripts:
         raise ValueError(
-            "Upstream parse sanity check failed: "
-            f"map_local={len(map_local)}, scripts={len(scripts)}, mitm={len(mitm)}"
+            f"Upstream parse sanity check failed: map_local={len(map_local)}, scripts={len(scripts)}"
         )
 
     lines = [HEADER_TEMPLATE.rstrip()]
-    if "date" in meta:
-        lines.append(f"#!date={meta['date']}")
+    if update_time:
+        lines.append(f"#!date={update_time}")
     lines.extend([
         "",
         "[Map Local]",
@@ -185,7 +212,7 @@ def build_module(upstream_content: str) -> str:
         *scripts,
         "",
         "[MITM]",
-        *mitm,
+        "hostname = %APPEND% *.amap.com",
         "",
     ])
     return "\n".join(lines)
@@ -202,15 +229,25 @@ def write_if_changed(path: Path, content: str) -> bool:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Sync Amap feed-blocking Surge module from upstream.")
-    parser.add_argument("--upstream", default=UPSTREAM_URL, help="Upstream Surge module URL.")
+    parser.add_argument("--upstream-rewrite", default=UPSTREAM_REWRITE_URL, help="Upstream QX rewrite URL.")
+    parser.add_argument("--upstream-script", default=UPSTREAM_SCRIPT_URL, help="Upstream JS script URL.")
+    parser.add_argument("--script-url", default=SCRIPT_RAW_URL, help="Hosted JS URL written into .sgmodule.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Destination .sgmodule path.")
+    parser.add_argument("--js-output", type=Path, default=DEFAULT_JS_OUTPUT, help="Destination .js path.")
     args = parser.parse_args(argv)
 
-    upstream_content = fetch_text(args.upstream)
-    rendered = build_module(upstream_content)
-    changed = write_if_changed(args.output, rendered)
-    status = "updated" if changed else "unchanged"
-    print(f"Amap feed-block module {status}: {args.output}")
+    rewrite_content = fetch_text(args.upstream_rewrite)
+    script_content = fetch_text(args.upstream_script)
+    if "$done" not in script_content or "$response" not in script_content:
+        raise ValueError("Upstream JS sanity check failed: unexpected script content")
+
+    rendered = build_module(rewrite_content, args.script_url)
+    mod_changed = write_if_changed(args.output, rendered)
+    js_changed = write_if_changed(args.js_output, script_content)
+    print(
+        f"Sync complete: module={'updated' if mod_changed else 'unchanged'}, "
+        f"script={'updated' if js_changed else 'unchanged'}"
+    )
     return 0
 
 

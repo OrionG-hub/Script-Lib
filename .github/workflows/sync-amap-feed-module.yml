@@ -33,12 +33,12 @@ jobs:
       - name: Commit changes
         shell: bash
         run: |
-          git add -A -- module/surge/amap/Amap-Remove-Ads.sgmodule
+          git add -A -- module/surge/amap/Amap-Remove-Ads.sgmodule module/surge/amap/js/amap.js
           if git diff --cached --quiet; then
             exit 0
           fi
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m '🔧 chore(surge): 同步高德去广告模块上游规则' \
-            -m '* 自动提取并更新可莉高德模块中的动态/信息流屏蔽规则'
+            commit -m '🔧 chore(surge): 同步高德去广告模块上游规则与脚本' \
+            -m '* 自动同步上游重写规则（仅保留动态/信息流/附近推送）与配套 JS 脚本'
           git push
