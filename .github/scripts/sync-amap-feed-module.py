@@ -1,4 +1,4 @@
-"""Sync a focused Amap feed/moments-blocking Surge module and JS from upstream."""
+"""Sync Amap ad-removal Surge module and JS from ddgksf2013 and LoonKissSurge."""
 
 import argparse
 import http.client
@@ -9,11 +9,15 @@ import sys
 import time
 from urllib.parse import quote, urljoin, urlsplit
 
-UPSTREAM_REWRITE_URL = (
+UPSTREAM_QX_URL = (
     "https://raw.githubusercontent.com/ddgksf2013/Rewrite/refs/heads/master/AdBlock/AmapAds.conf"
 )
 UPSTREAM_SCRIPT_URL = (
     "https://raw.githubusercontent.com/ddgksf2013/Scripts/refs/heads/master/amap.js"
+)
+UPSTREAM_KELEE_SURGE_URL = (
+    "https://raw.githubusercontent.com/QingRex/LoonKissSurge/refs/heads/main/"
+    "Surge/Beta/%E9%AB%98%E5%BE%B7%E5%9C%B0%E5%9B%BE%E5%8E%BB%E5%B9%BF%E5%91%8A.beta.sgmodule"
 )
 SCRIPT_RAW_URL = (
     "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap.js"
@@ -28,43 +32,22 @@ MAX_BYTES = 2 * 1024 * 1024
 USER_AGENT = "Orion-Script-Lib-Amap-Sync/1.0"
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
-FEED_URL_KEYWORDS = (
-    "ai_rec",
-    "sns.amap.com",
-    "msgbox",
-    "notice/list",
-    "scene/recommend",
-    "af-nearby",
-    "nearbyrec_smart",
-    "main-page",
-    "aocs/updatable",
-    "feed_list",
-    "feeds",
-    "moment",
-    "social",
-    "dynamic",
-    "square",
-    "timeline",
-    "circle",
+EXCLUDED_PATTERNS = (
+    "amdc.m.taobao.com",
+    "valueadded/weather",
 )
 
-EXCLUDE_KEYWORDS = (
-    "usr-profile-fc",
-    "nodefaas",
-    "splash_screen",
-    "ridewalk-end",
-    "m5-zb.amap.com",
-    "boss/",
-    "promotion-web",
-    "route-plan",
+KELEE_MAP_LOCAL_SKIP = (
+    "ai_rec",
+    "scene/recommend",
     "new_hotword",
-    "weather",
-    "ads_attribution",
+    "notice/list",
+    "valueadded/weather",
 )
 
 HEADER_TEMPLATE = """#!name=高德去广告
-#!desc=仅屏蔽高德地图首页底部信息流、附近动态、发现推荐及社交消息推送（每日自动同步上游规则与脚本）
-#!author=ddgksf2013 (Upstream) / Orion (Subset)
+#!desc=过滤高德地图开屏、我的页面猜你喜欢与活动、打车页推广、附近及首页信息流（每日自动同步上游规则与脚本）
+#!author=ddgksf2013, RuCu6, kelv1n1n, 可莉🅥 (Upstream) / Orion
 #!icon=https://raw.githubusercontent.com/luestr/IconResource/main/App_icon/120px/Amap.png
 #!category=去广告
 #!openUrl=https://apps.apple.com/app/id461703208
@@ -121,12 +104,13 @@ def fetch_text(url: str) -> str:
     raise RuntimeError(f"Failed to fetch {url}: {last_err}") from last_err
 
 
-def is_feed_pattern(pattern: str) -> bool:
-    """Return True if a URL regex targets Amap social feed, nearby, or home cards."""
-    normalized = pattern.lower().replace("\\/", "/").replace("\\.", ".")
-    if any(kw in normalized for kw in EXCLUDE_KEYWORDS):
-        return False
-    return any(kw in normalized for kw in FEED_URL_KEYWORDS)
+def normalize_pattern(pattern: str) -> str:
+    return pattern.lower().replace("\\/", "/").replace("\\.", ".")
+
+
+def is_excluded(pattern: str) -> bool:
+    normalized = normalize_pattern(pattern)
+    return any(kw in normalized for kw in EXCLUDED_PATTERNS)
 
 
 def clean_rule_name(comment: str, fallback: str) -> str:
@@ -137,9 +121,10 @@ def clean_rule_name(comment: str, fallback: str) -> str:
     return name or fallback
 
 
-def parse_qx_rewrite(content: str, script_url: str) -> tuple[str | None, list[str], list[str]]:
-    """Parse QX rewrite rules into Surge [Map Local] and [Script] lines."""
+def parse_qx_rewrite(content: str, script_url: str) -> tuple[str | None, list[str], list[str], list[str]]:
+    """Parse QX rewrite rules into Surge [URL Rewrite], [Map Local], and [Script] lines."""
     update_time: str | None = None
+    url_rewrites: list[str] = []
     map_local: list[str] = []
     scripts: list[str] = []
     pending_comment = ""
@@ -167,16 +152,20 @@ def parse_qx_rewrite(content: str, script_url: str) -> tuple[str | None, list[st
             continue
 
         pattern, action = parts[0], parts[2]
-        if not is_feed_pattern(pattern):
+        if is_excluded(pattern):
             pending_comment = ""
             continue
 
-        if action in {"reject-dict", "reject-200"}:
+        if action == "reject":
+            url_rewrites.append(f"{pattern} - reject")
+        elif action == "reject-img":
+            url_rewrites.append(f"{pattern} - reject-tinygif")
+        elif action in {"reject-dict", "reject-200"}:
             map_local.append(
                 f'{pattern} data-type=text data="{{}}" status-code=200 header="Content-Type:application/json"'
             )
         elif action == "script-response-body":
-            base_name = clean_rule_name(pending_comment, f"高德动态净化_{len(scripts) + 1}")
+            base_name = clean_rule_name(pending_comment, f"高德净化_{len(scripts) + 1}")
             name = base_name
             suffix = 2
             while name in seen_names:
@@ -189,12 +178,57 @@ def parse_qx_rewrite(content: str, script_url: str) -> tuple[str | None, list[st
             )
         pending_comment = ""
 
-    return update_time, map_local, scripts
+    return update_time, url_rewrites, map_local, scripts
 
 
-def build_module(upstream_rewrite: str, script_url: str) -> str:
-    """Build the focused Amap Surge .sgmodule from upstream QX rewrite content."""
-    update_time, map_local, scripts = parse_qx_rewrite(upstream_rewrite, script_url)
+def parse_sgmodule_sections(content: str) -> dict[str, list[str]]:
+    """Parse [Section] lines from an upstream Surge module."""
+    sections: dict[str, list[str]] = {}
+    current_section: str | None = None
+
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        section_match = re.fullmatch(r"\[([^\]]+)\]", line)
+        if section_match:
+            current_section = section_match.group(1).strip()
+            sections.setdefault(current_section, [])
+            continue
+        if current_section is not None:
+            sections[current_section].append(line)
+
+    return sections
+
+
+def dedupe_keep_order(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
+    """Build merged Amap Surge .sgmodule without external kelee.one JS dependencies."""
+    update_time, url_rewrites, qx_map_local, scripts = parse_qx_rewrite(qx_rewrite, script_url)
+    kelee_sections = parse_sgmodule_sections(kelee_surge)
+
+    rules = [
+        line
+        for line in kelee_sections.get("Rule", [])
+        if "amap.com" in line.lower()
+    ]
+    body_rewrites = kelee_sections.get("Body Rewrite", [])
+    extra_map_local = [
+        line
+        for line in kelee_sections.get("Map Local", [])
+        if not any(kw in normalize_pattern(line) for kw in KELEE_MAP_LOCAL_SKIP)
+    ]
+
+    map_local = dedupe_keep_order([*qx_map_local, *extra_map_local])
     if not map_local or not scripts:
         raise ValueError(
             f"Upstream parse sanity check failed: map_local={len(map_local)}, scripts={len(scripts)}"
@@ -203,18 +237,19 @@ def build_module(upstream_rewrite: str, script_url: str) -> str:
     lines = [HEADER_TEMPLATE.rstrip()]
     if update_time:
         lines.append(f"#!date={update_time}")
-    lines.extend([
-        "",
-        "[Map Local]",
-        *map_local,
-        "",
-        "[Script]",
-        *scripts,
-        "",
-        "[MITM]",
-        "hostname = %APPEND% *.amap.com",
-        "",
-    ])
+
+    section_blocks = [
+        ("Rule", rules),
+        ("URL Rewrite", url_rewrites),
+        ("Body Rewrite", body_rewrites),
+        ("Map Local", map_local),
+        ("Script", scripts),
+        ("MITM", ["hostname = %APPEND% *.amap.com"]),
+    ]
+    for title, items in section_blocks:
+        if items:
+            lines.extend(["", f"[{title}]", *items])
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -228,20 +263,22 @@ def write_if_changed(path: Path, content: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Sync Amap feed-blocking Surge module from upstream.")
-    parser.add_argument("--upstream-rewrite", default=UPSTREAM_REWRITE_URL, help="Upstream QX rewrite URL.")
+    parser = argparse.ArgumentParser(description="Sync Amap ad-removal Surge module from upstream.")
+    parser.add_argument("--upstream-qx", default=UPSTREAM_QX_URL, help="Upstream QX rewrite URL.")
+    parser.add_argument("--upstream-kelee", default=UPSTREAM_KELEE_SURGE_URL, help="Upstream Surge module URL.")
     parser.add_argument("--upstream-script", default=UPSTREAM_SCRIPT_URL, help="Upstream JS script URL.")
     parser.add_argument("--script-url", default=SCRIPT_RAW_URL, help="Hosted JS URL written into .sgmodule.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Destination .sgmodule path.")
     parser.add_argument("--js-output", type=Path, default=DEFAULT_JS_OUTPUT, help="Destination .js path.")
     args = parser.parse_args(argv)
 
-    rewrite_content = fetch_text(args.upstream_rewrite)
+    qx_content = fetch_text(args.upstream_qx)
+    kelee_content = fetch_text(args.upstream_kelee)
     script_content = fetch_text(args.upstream_script)
     if "$done" not in script_content or "$response" not in script_content:
         raise ValueError("Upstream JS sanity check failed: unexpected script content")
 
-    rendered = build_module(rewrite_content, args.script_url)
+    rendered = build_module(qx_content, kelee_content, args.script_url)
     mod_changed = write_if_changed(args.output, rendered)
     js_changed = write_if_changed(args.js_output, script_content)
     print(
