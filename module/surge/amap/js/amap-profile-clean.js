@@ -1,5 +1,5 @@
 /**
- * Clean AMap "我的" (profile/index/nodefaas*) response: keep core order card only and strip task/promo/feed data.
+ * Clean AMap "我的" response: keep MyOrderCard only and strip promo/task/feed fields.
  * @author Orion
  */
 const PROMO_KEYS = [
@@ -20,20 +20,36 @@ const PROMO_KEYS = [
   "operation",
 ];
 
-try {
-  const obj = JSON.parse($response.body);
-  if (obj && obj.data && typeof obj.data === "object") {
-    for (const key of PROMO_KEYS) {
-      delete obj.data[key];
-    }
-    if (obj.data.cardList && typeof obj.data.cardList === "object") {
-      const kept = Object.values(obj.data.cardList).filter(
-        (card) => card && typeof card === "object" && card.dataType === "MyOrderCard"
-      );
-      obj.data.cardList = kept;
-    }
-  }
-  $done({ body: JSON.stringify(obj) });
-} catch (_) {
+const body = typeof $response !== "undefined" ? $response.body : "";
+if (!body) {
   $done({});
+} else {
+  try {
+    const obj = JSON.parse(body);
+    const data = obj && obj.data;
+    let changed = false;
+
+    if (data && typeof data === "object") {
+      for (const key of PROMO_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(data, key)) {
+          delete data[key];
+          changed = true;
+        }
+      }
+      if (data.cardList && typeof data.cardList === "object") {
+        const values = Array.isArray(data.cardList) ? data.cardList : Object.values(data.cardList);
+        const kept = values.filter(
+          (card) => card && typeof card === "object" && card.dataType === "MyOrderCard"
+        );
+        if (!Array.isArray(data.cardList) || kept.length !== data.cardList.length) {
+          data.cardList = kept;
+          changed = true;
+        }
+      }
+    }
+
+    $done(changed ? { body: JSON.stringify(obj) } : {});
+  } catch (_) {
+    $done({});
+  }
 }

@@ -1,6 +1,6 @@
 /**
  * IPPure 纯净度检测面板脚本 (Surge)
- * 官方接口: https://my.ippure.com/v1/info
+ * https://my.ippure.com/v1/info
  */
 
 const API_URL = "https://my.ippure.com/v1/info";
@@ -12,19 +12,17 @@ function parseArgs(raw) {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    if (key) args[key] = val;
+    if (key) args[key] = part.slice(idx + 1).trim();
   }
   return args;
 }
 
 function countryCodeToFlag(code) {
   if (!code || !/^[A-Za-z]{2}$/.test(code)) return "";
+  const upper = code.toUpperCase();
   return String.fromCodePoint(
-    ...code
-      .toUpperCase()
-      .split("")
-      .map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65)
+    0x1f1e6 + upper.charCodeAt(0) - 65,
+    0x1f1e6 + upper.charCodeAt(1) - 65
   );
 }
 
@@ -47,11 +45,11 @@ function getRiskMeta(score) {
   return { label: "极高风险", color: "#EF4444", icon: "xmark.shield.fill" };
 }
 
-function formatLocation(data) {
-  const flag = countryCodeToFlag(data.countryCode);
+function formatLocation(data, flag) {
   const parts = [];
   if (data.country) parts.push(data.country);
-  if (data.city && data.city !== data.country) parts.push(data.city);
+  const locality = data.city || data.region;
+  if (locality && locality !== data.country) parts.push(locality);
   const text = parts.join(" · ") || data.countryCode || "未知";
   return flag ? `${flag} ${text}` : text;
 }
@@ -67,10 +65,34 @@ function formatAttributes(data) {
   return attrs.length ? attrs.join(" · ") : "未知";
 }
 
+function getNodeName(callback) {
+  if (typeof $httpAPI !== "function") {
+    callback("");
+    return;
+  }
+  $httpAPI("GET", "/v1/requests/recent", null, (res) => {
+    const requests = res && Array.isArray(res.requests) ? res.requests : [];
+    const hit = requests.find((item) => {
+      const url = (item && (item.URL || item.url)) || "";
+      return url.includes("my.ippure.com/v1/info") || url.includes("my.ippure.com");
+    });
+    callback((hit && hit.policyName) || "");
+  });
+}
+
+function failPanel(title, content) {
+  $done({
+    title,
+    content,
+    icon: "exclamationmark.triangle.fill",
+    "icon-color": "#EF4444",
+  });
+}
+
 function main() {
   const args = parseArgs(typeof $argument === "string" ? $argument : "");
   const title = args.TITLE || "IPPure";
-  const timeout = Math.max(2, Number(args.TIMEOUT) || 8);
+  const timeout = Math.min(14, Math.max(2, Number(args.TIMEOUT) || 8));
   const showTimezone = args.SHOW_TIMEZONE === "1";
 
   $httpClient.get(
@@ -79,33 +101,22 @@ function main() {
       timeout,
       headers: {
         Accept: "application/json",
+        "Cache-Control": "no-cache",
         "User-Agent": "Surge-IPPure/1.0",
       },
     },
     (error, response, body) => {
       if (error || !response || response.status !== 200) {
-        const reason = error
-          ? String(error)
-          : `HTTP ${response ? response.status : "无响应"}`;
-        $done({
-          title,
-          content: `检测失败：${reason}`,
-          icon: "exclamationmark.triangle.fill",
-          "icon-color": "#EF4444",
-        });
+        const reason = error ? String(error) : `HTTP ${response ? response.status : "无响应"}`;
+        failPanel(title, `检测失败：${reason}`);
         return;
       }
 
       let data;
       try {
         data = JSON.parse(body);
-      } catch (e) {
-        $done({
-          title,
-          content: "解析 IPPure 返回数据失败",
-          icon: "exclamationmark.triangle.fill",
-          "icon-color": "#EF4444",
-        });
+      } catch (_) {
+        failPanel(title, "解析 IPPure 返回数据失败");
         return;
       }
 
@@ -127,23 +138,28 @@ function main() {
         ? `AS${data.asn}${data.asOrganization ? ` ${data.asOrganization}` : ""}`
         : data.asOrganization || "未知";
 
-      const lines = [
-        summaryLine,
-        `位置：${formatLocation(data)}`,
-        `ASN：${asnText}`,
-        `属性：${formatAttributes(data)}`,
-        `风险：${scoreText}（${risk.label}）`,
-      ];
+      getNodeName((nodeName) => {
+        const lines = [summaryLine];
+        if (nodeName) {
+          lines.push(`节点：${nodeName}`);
+        }
+        lines.push(
+          `位置：${formatLocation(data, flag)}`,
+          `ASN：${asnText}`,
+          `属性：${formatAttributes(data)}`,
+          `风险：${scoreText}（${risk.label}）`
+        );
 
-      if (showTimezone && data.timezone) {
-        lines.push(`时区：${data.timezone}`);
-      }
+        if (showTimezone && data.timezone) {
+          lines.push(`时区：${data.timezone}`);
+        }
 
-      $done({
-        title: `${title} · ${scoreText} (${risk.label})`,
-        content: lines.join("\n"),
-        icon: risk.icon,
-        "icon-color": risk.color,
+        $done({
+          title: `${title} · ${scoreText} (${risk.label})`,
+          content: lines.join("\n"),
+          icon: risk.icon,
+          "icon-color": risk.color,
+        });
       });
     }
   );

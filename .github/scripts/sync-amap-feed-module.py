@@ -20,13 +20,13 @@ UPSTREAM_KELEE_SURGE_URL = (
     "Surge/Beta/%E9%AB%98%E5%BE%B7%E5%9C%B0%E5%9B%BE%E5%8E%BB%E5%B9%BF%E5%91%8A.beta.sgmodule"
 )
 SCRIPT_RAW_URL = (
-    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap.js"
+    "https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/amap/js/amap.js"
 )
 AMDC_SCRIPT_RAW_URL = (
-    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amdc.js"
+    "https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/amap/js/amdc.js"
 )
 PROFILE_SCRIPT_RAW_URL = (
-    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap-profile-clean.js"
+    "https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/amap/js/amap-profile-clean.js"
 )
 QUIC_BLOCK_RULE = "AND,((DOMAIN-SUFFIX,amap.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP"
 ORION_EXTRA_MAP_LOCAL = (
@@ -57,7 +57,7 @@ KELEE_MAP_LOCAL_SKIP = (
 )
 
 HEADER_TEMPLATE = """#!name=高德去广告
-#!desc=过滤高德地图开屏、我的页面猜你喜欢与活动、打车页推广、附近及首页信息流（每日自动同步上游规则与脚本）
+#!desc=高德地图去广告，清理开屏、首页、附近、打车及「我的」页面推广。
 #!author=ddgksf2013, RuCu6, kelv1n1n, 可莉🅥 (Upstream) / Orion
 #!icon=https://raw.githubusercontent.com/luestr/IconResource/main/App_icon/120px/Amap.png
 #!category=去广告
@@ -227,6 +227,35 @@ def dedupe_keep_order(items: list[str]) -> list[str]:
     return result
 
 
+def merge_body_rewrites(lines: list[str]) -> list[str]:
+    """Merge http-response-jq delpaths rules sharing the same URL pattern."""
+    delpaths_re = re.compile(
+        r"^(http-response-jq\s+\S+)\s+'delpaths\(\[(.+)\]\)'$"
+    )
+    grouped_paths: dict[str, list[str]] = {}
+    order: list[tuple[str, str]] = []
+
+    for line in lines:
+        match = delpaths_re.match(line)
+        if not match:
+            order.append(("raw", line))
+            continue
+        prefix, paths_expr = match.group(1), match.group(2).strip()
+        if prefix not in grouped_paths:
+            grouped_paths[prefix] = []
+            order.append(("jq", prefix))
+        grouped_paths[prefix].append(paths_expr)
+
+    merged: list[str] = []
+    for kind, val in order:
+        if kind == "raw":
+            merged.append(val)
+        else:
+            joined = ",".join(grouped_paths[val])
+            merged.append(f"{val} 'delpaths([{joined}])'")
+    return merged
+
+
 def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
     """Build merged Amap Surge .sgmodule without external kelee.one JS dependencies."""
     update_time, url_rewrites, qx_map_local, scripts = parse_qx_rewrite(qx_rewrite, script_url)
@@ -240,7 +269,7 @@ def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
             if "amap.com" in line.lower()
         ],
     ])
-    body_rewrites = kelee_sections.get("Body Rewrite", [])
+    body_rewrites = merge_body_rewrites(kelee_sections.get("Body Rewrite", []))
     extra_map_local = [
         line
         for line in kelee_sections.get("Map Local", [])
@@ -249,7 +278,7 @@ def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
 
     map_local = dedupe_keep_order([*qx_map_local, *extra_map_local, *ORION_EXTRA_MAP_LOCAL])
     all_scripts = [
-        f"amdc处理 = type=http-response, pattern=^https?:\\/\\/amdc\\.m\\.taobao\\.com, script-path={AMDC_SCRIPT_RAW_URL}, requires-body=true",
+        f"amdc处理 = type=http-request, pattern=^https?:\\/\\/amdc\\.m\\.taobao\\.com, script-path={AMDC_SCRIPT_RAW_URL}, timeout=5",
         *scripts,
     ]
     if not map_local or not scripts:

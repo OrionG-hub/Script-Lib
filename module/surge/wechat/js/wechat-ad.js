@@ -1,6 +1,5 @@
 /**
  * wechat-ad.js: 微信公众号文章响应体去广告净化脚本
- * 自动同步上游 NobyDa/Wechat.js 并扩展清理 getappmsgext 中的广告与带货字段
  * @author NobyDa (Upstream) / Orion
  */
 
@@ -21,12 +20,23 @@ function cleanAdFields(obj, isAppmsgAd) {
     let changed = false;
 
     for (const [key, fallback] of Object.entries(AD_FIELD_DEFAULTS)) {
-        if (Object.prototype.hasOwnProperty.call(obj, key) || isAppmsgAd) {
-            const nextVal = Array.isArray(fallback) ? [] : (fallback && typeof fallback === "object" ? {} : fallback);
-            if (JSON.stringify(obj[key]) !== JSON.stringify(nextVal)) {
-                obj[key] = nextVal;
+        const hasKey = Object.prototype.hasOwnProperty.call(obj, key);
+        if (!hasKey && !isAppmsgAd) continue;
+
+        const cur = obj[key];
+        if (Array.isArray(fallback)) {
+            if (!Array.isArray(cur) || cur.length !== 0) {
+                obj[key] = [];
                 changed = true;
             }
+        } else if (fallback && typeof fallback === "object") {
+            if (!cur || typeof cur !== "object" || Array.isArray(cur) || Object.keys(cur).length !== 0) {
+                obj[key] = {};
+                changed = true;
+            }
+        } else if (cur !== fallback) {
+            obj[key] = fallback;
+            changed = true;
         }
     }
 
@@ -50,27 +60,15 @@ function cleanAdFields(obj, isAppmsgAd) {
 }
 
 const body = typeof $response !== "undefined" ? $response.body : "";
-const url = typeof $request !== "undefined" ? ($request.url || "") : "";
-
 if (!body) {
     $done({});
 } else {
-    let parsed;
     try {
-        parsed = JSON.parse(body);
-    } catch (_) {
-        parsed = null;
-    }
-
-    if (!parsed || typeof parsed !== "object") {
-        $done({});
-    } else {
+        const parsed = JSON.parse(body);
+        const url = typeof $request !== "undefined" ? ($request.url || "") : "";
         const isAppmsgAd = /\/mp\/getappmsgad(?:\?|$)/i.test(url);
-        const modified = cleanAdFields(parsed, isAppmsgAd);
-        if (!modified) {
-            $done({});
-        } else {
-            $done({ body: JSON.stringify(parsed) });
-        }
+        $done(cleanAdFields(parsed, isAppmsgAd) ? { body: JSON.stringify(parsed) } : {});
+    } catch (_) {
+        $done({});
     }
 }

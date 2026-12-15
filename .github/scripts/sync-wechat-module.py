@@ -22,7 +22,7 @@ UPSTREAM_NOBYDA_JS_URL = (
     "https://raw.githubusercontent.com/NobyDa/Script/master/QuantumultX/File/Wechat.js"
 )
 SCRIPT_RAW_URL = (
-    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js"
+    "https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js"
 )
 
 DEFAULT_OUTPUT = Path("module/surge/wechat/WeChat-Remove-Ads.sgmodule")
@@ -36,7 +36,7 @@ USER_AGENT = "Orion-Script-Lib-WeChat-Sync/1.0"
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 HEADER_TEMPLATE = """#!name=微信去广告
-#!desc=过滤微信公众号文章广告（文中/底部广告、CPS带货、瀑布流推荐、相关阅读与搜索）、拦截微信与小程序广告域名及遥测上报（每日自动同步上游规则与脚本）
+#!desc=微信公众号、小程序去广告及遥测拦截。
 #!author=Choler, NobyDa, RuCu6, 可莉🅥 (Upstream) / Orion
 #!icon=https://raw.githubusercontent.com/luestr/IconResource/main/App_icon/120px/Weixin.png
 #!category=去广告
@@ -46,8 +46,6 @@ HEADER_TEMPLATE = """#!name=微信去广告
 WECHAT_CORE_RULES = (
     "AND,((DOMAIN,mp.weixin.qq.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP",
     "DOMAIN-SUFFIX,wxs.qq.com,REJECT,extended-matching,pre-matching",
-    "DOMAIN,wxsnsdy.wxs.qq.com,REJECT,extended-matching,pre-matching",
-    "DOMAIN,wxsnsdythumb.wxs.qq.com,REJECT,extended-matching,pre-matching",
     "DOMAIN,wxsmsdy.video.qq.com,REJECT,extended-matching,pre-matching",
     "DOMAIN,wxsnsad.tc.qq.com,REJECT,extended-matching,pre-matching",
     "DOMAIN,ad.weixin.qq.com,REJECT,extended-matching,pre-matching",
@@ -69,9 +67,7 @@ GETAPPMSGAD_MAP_LOCAL = (
 )
 
 ORION_EXTRA_MAP_LOCAL = (
-    '^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad|searchkeywordreport)(?:\\?|$) '
-    'data-type=text data="{}" status-code=200 header="Content-Type:application/json"',
-    '^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/relatedsearchword(?:\\?|$) '
+    '^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad|searchkeywordreport|relatedsearchword)(?:\\?|$) '
     'data-type=text data="{}" status-code=200 header="Content-Type:application/json"',
 )
 
@@ -201,6 +197,8 @@ def parse_upstream_wechat_js(content: str) -> tuple[dict[str, object], list[str]
 
 def is_wechat_core_rule(rule: str) -> bool:
     lowered = rule.lower()
+    if lowered.startswith("domain,") and ".wxs.qq.com," in lowered:
+        return False
     return any(token in lowered for token in ("wxs.qq.com", "wxsnsdy", "wxsmsdy", "weixin.qq.com", "weixinbridge.com"))
 
 
@@ -253,7 +251,6 @@ def build_js(upstream_assignments: dict[str, object], upstream_deletes: list[str
 
     return f"""/**
  * wechat-ad.js: 微信公众号文章响应体去广告净化脚本
- * 自动同步上游 NobyDa/Wechat.js 并扩展清理 getappmsgext 中的广告与带货字段
  * @author NobyDa (Upstream) / Orion
  */
 
@@ -267,12 +264,23 @@ function cleanAdFields(obj, isAppmsgAd) {{
     let changed = false;
 
     for (const [key, fallback] of Object.entries(AD_FIELD_DEFAULTS)) {{
-        if (Object.prototype.hasOwnProperty.call(obj, key) || isAppmsgAd) {{
-            const nextVal = Array.isArray(fallback) ? [] : (fallback && typeof fallback === "object" ? {{}} : fallback);
-            if (JSON.stringify(obj[key]) !== JSON.stringify(nextVal)) {{
-                obj[key] = nextVal;
+        const hasKey = Object.prototype.hasOwnProperty.call(obj, key);
+        if (!hasKey && !isAppmsgAd) continue;
+
+        const cur = obj[key];
+        if (Array.isArray(fallback)) {{
+            if (!Array.isArray(cur) || cur.length !== 0) {{
+                obj[key] = [];
                 changed = true;
             }}
+        }} else if (fallback && typeof fallback === "object") {{
+            if (!cur || typeof cur !== "object" || Array.isArray(cur) || Object.keys(cur).length !== 0) {{
+                obj[key] = {{}};
+                changed = true;
+            }}
+        }} else if (cur !== fallback) {{
+            obj[key] = fallback;
+            changed = true;
         }}
     }}
 
@@ -296,28 +304,16 @@ function cleanAdFields(obj, isAppmsgAd) {{
 }}
 
 const body = typeof $response !== "undefined" ? $response.body : "";
-const url = typeof $request !== "undefined" ? ($request.url || "") : "";
-
 if (!body) {{
     $done({{}});
 }} else {{
-    let parsed;
     try {{
-        parsed = JSON.parse(body);
-    }} catch (_) {{
-        parsed = null;
-    }}
-
-    if (!parsed || typeof parsed !== "object") {{
-        $done({{}});
-    }} else {{
+        const parsed = JSON.parse(body);
+        const url = typeof $request !== "undefined" ? ($request.url || "") : "";
         const isAppmsgAd = /\\/mp\\/getappmsgad(?:\\?|$)/i.test(url);
-        const modified = cleanAdFields(parsed, isAppmsgAd);
-        if (!modified) {{
-            $done({{}});
-        }} else {{
-            $done({{ body: JSON.stringify(parsed) }});
-        }}
+        $done(cleanAdFields(parsed, isAppmsgAd) ? {{ body: JSON.stringify(parsed) }} : {{}});
+    }} catch (_) {{
+        $done({{}});
     }}
 }}
 """
@@ -350,7 +346,7 @@ def build_module(mp_sgmodule: str, miniprogram_sgmodule: str, script_url: str) -
     body_rewrites = dedupe_keep_order(mp_sections.get("Body Rewrite", []))
 
     scripts = dedupe_keep_order([
-        f"微信公众号扩展去广告 = type=http-response, pattern=^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/getappmsgext(?:\\?|$), script-path={script_url}, requires-body=true, timeout=10",
+        f"微信公众号扩展去广告 = type=http-response, pattern=^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/getappmsgext(?:\\?|$), script-path={script_url}, requires-body=true, timeout=5",
         *mp_sections.get("Script", []),
     ])
 

@@ -1,5 +1,5 @@
 #!name=微信去广告
-#!desc=过滤微信公众号文章广告（文中/底部广告、CPS带货、瀑布流推荐、相关阅读与搜索）、拦截微信与小程序广告域名及遥测上报（每日自动同步上游规则与脚本）
+#!desc=微信公众号、小程序去广告及遥测拦截。
 #!author=Choler, NobyDa, RuCu6, 可莉🅥 (Upstream) / Orion
 #!icon=https://raw.githubusercontent.com/luestr/IconResource/main/App_icon/120px/Weixin.png
 #!category=去广告
@@ -9,8 +9,6 @@
 [Rule]
 AND,((DOMAIN,mp.weixin.qq.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP
 DOMAIN-SUFFIX,wxs.qq.com,REJECT,extended-matching,pre-matching
-DOMAIN,wxsnsdy.wxs.qq.com,REJECT,extended-matching,pre-matching
-DOMAIN,wxsnsdythumb.wxs.qq.com,REJECT,extended-matching,pre-matching
 DOMAIN,wxsmsdy.video.qq.com,REJECT,extended-matching,pre-matching
 DOMAIN,wxsnsad.tc.qq.com,REJECT,extended-matching,pre-matching
 DOMAIN,ad.weixin.qq.com,REJECT,extended-matching,pre-matching
@@ -25,11 +23,10 @@ DOMAIN-KEYWORD,wxsnsdy,REJECT,extended-matching,pre-matching
 
 [Map Local]
 ^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgad(?:\?|$) data-type=text data="{\"base_resp\":{\"ret\":0,\"errmsg\":\"ok\"},\"advertisement_num\":0,\"advertisement_info\":[]}" status-code=200 header="Content-Type:application/json"
-^https?:\/\/mp\.weixin\.qq\.com\/mp\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad|searchkeywordreport)(?:\?|$) data-type=text data="{}" status-code=200 header="Content-Type:application/json"
-^https?:\/\/mp\.weixin\.qq\.com\/mp\/relatedsearchword(?:\?|$) data-type=text data="{}" status-code=200 header="Content-Type:application/json"
+^https?:\/\/mp\.weixin\.qq\.com\/mp\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad|searchkeywordreport|relatedsearchword)(?:\?|$) data-type=text data="{}" status-code=200 header="Content-Type:application/json"
 
 [Script]
-微信公众号扩展去广告 = type=http-response, pattern=^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgext(?:\?|$), script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js, requires-body=true, timeout=10
+微信公众号扩展去广告 = type=http-response, pattern=^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgext(?:\?|$), script-path=https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js, requires-body=true, timeout=5
 
 [MITM]
 hostname = %APPEND% mp.weixin.qq.com

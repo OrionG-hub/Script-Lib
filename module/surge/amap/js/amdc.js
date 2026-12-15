@@ -1,10 +1,10 @@
 /**
- * Block Alibaba AMDC HTTPDNS for AMap only so Surge MitM intercepts *.amap.com instead of direct-IP/QUIC.
+ * Short-circuit Alibaba AMDC HTTPDNS for AMap so Surge MitM intercepts *.amap.com.
  * @author ddgksf2013 (Upstream) / Orion
  */
 const ua = $request.headers["User-Agent"] || $request.headers["user-agent"] || "";
 if (/AMap/i.test(ua)) {
-  $done({ body: "ddgksf2013" });
+  $done({ response: { status: 200, headers: { "Content-Type": "text/plain" }, body: "" } });
 } else {
   $done({});
 }

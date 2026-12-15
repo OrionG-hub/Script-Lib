@@ -1,9 +1,10 @@
 #!name=Telegram302
-#!desc=将 Telegram 链接重定向到指定客户端，默认 Regram。可选：Telegram、Regram、Nagram、Swiftgram、Turrit、iMe、Nicegram、Lingogram。
+#!desc=将 Telegram 链接重定向到指定客户端（默认 Reza）。
 #!author=pandaX (Upstream) / Orion
-#!arguments=CLIENT:Regram
-#!arguments-desc=默认 Regram，无需填写；切换时填写上述客户端名称。Telegram 保持原链接，不进行重定向。需启用 MITM 并信任证书。
+#!category=重定向
+#!arguments=CLIENT:Reza
+#!arguments-desc=目标客户端：Telegram / Reza / Nagram / Swiftgram / Turrit / iMe / Nicegram / Lingogram（默认 Reza，Telegram 不重定向）。
 [Script]
-Telegram 链接重定向 = type=http-request, pattern=^https?://(?:t\.me|telegram\.me)/.+, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/js/Telegram302.js, timeout=10, argument="{{{CLIENT}}}"
+Telegram 链接重定向 = type=http-request, pattern=^https?://(?:t\.me|telegram\.me|telegram\.dog)/.+, script-path=https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/telegram/js/Telegram302.js, timeout=5, argument="{{{CLIENT}}}"
 [MITM]
-hostname = %APPEND% t.me, telegram.me
+hostname = %APPEND% t.me, telegram.me, telegram.dog

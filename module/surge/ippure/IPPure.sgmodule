@@ -1,13 +1,13 @@
 #!name=IPPure 纯净度检测
-#!desc=调用 IPPure 官方接口（my.ippure.com/v1/info）展示当前出口 IP、位置、ASN、住宅/机房属性、原生/广播属性及欺诈风险评分。
+#!desc=检测当前出口节点、IP 纯净度、归属地、ASN、住宅/原生属性及风险评分。
 #!author=Orion
 #!category=网络检测
 #!homepage=https://ippure.com
 #!arguments=TITLE:IPPure,TIMEOUT:8,SHOW_TIMEZONE:0
-#!arguments-desc=TITLE：面板标题，默认「IPPure」。\nTIMEOUT：请求超时秒数，默认 8。\nSHOW_TIMEZONE：是否显示时区（1 显示，0 隐藏），默认 0。
+#!arguments-desc=TITLE：面板标题\nTIMEOUT：超时秒数（默认 8）\nSHOW_TIMEZONE：显示时区（1 开 / 0 关）
 
 [Panel]
 IPPure = script-name=IPPure
 
 [Script]
-IPPure = type=generic, script-path=https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js, timeout=10, argument="TITLE={{{TITLE}}}&TIMEOUT={{{TIMEOUT}}}&SHOW_TIMEZONE={{{SHOW_TIMEZONE}}}"
+IPPure = type=generic, script-path=https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js, timeout=15, argument="TITLE={{{TITLE}}}&TIMEOUT={{{TIMEOUT}}}&SHOW_TIMEZONE={{{SHOW_TIMEZONE}}}"
