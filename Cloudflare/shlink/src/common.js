@@ -52,7 +52,13 @@ export function apiRoot(cfg, repo) {
 export async function upstream(url, options = {}) {
     try {
         // Workers supports only follow/manual; reject redirects before forwarding credentials.
-        const response = await fetch(url, { ...options, redirect: 'manual', signal: AbortSignal.timeout(15000) });
+        const response = await fetch(url, {
+            ...options,
+            cache: 'no-store',
+            cf: { cacheTtl: 0, cacheEverything: false, ...options.cf },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(15000)
+        });
         if (response.status >= 300 && response.status < 400 && response.status !== 304) {
             await response.body?.cancel();
             throw new Error('Upstream redirect rejected.');
