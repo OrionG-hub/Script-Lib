@@ -16,6 +16,7 @@
 ├── icons/
 │   └── Sakura-EmbyIcon/
 ├── module/
+│   ├── README.md
 │   ├── surge/
 │   ├── loon/
 │   ├── stash/
@@ -55,11 +56,7 @@
 
 各目录的详细说明：
 
-- `module/surge/amap/README.md`
-- `module/surge/wechat/README.md`
-- `module/surge/ippure/README.md`
-- `module/surge/ireloc/README.md`
-- `module/surge/telegram/README.md`
+- `module/README.md`
 - `rule/wechat/README.md`
 - `substore/README.md`
 - `Homebrew/README.md`

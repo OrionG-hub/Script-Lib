@@ -1,0 +1,181 @@
+# 自维护模块总览
+
+本目录集中存放多客户端代理模块，按客户端类型分目录维护，脚本统一托管在 `module/surge/*/js/` 下，Loon / Stash / Shadowrocket 版本由 Surge 模块同步生成。
+
+## 目录与同步机制
+
+| 客户端 | 目录 | 文件格式 | 说明 |
+| --- | --- | --- | --- |
+| **Surge / Egern** | `surge/` | `.sgmodule` | 主维护目录，内含配套脚本 `js/` |
+| **Loon** | `loon/` | `.plugin` | 与 Surge 同步生成 |
+| **Stash** | `stash/` | `.stoverride` | 与 Surge 同步生成 |
+| **Shadowrocket** | `shadowrocket/` | `.module` | 与 Surge 同步生成 |
+
+> 高德去广告（`amap`）与微信去广告（`wechat`）每日通过 GitHub Actions 自动同步上游规则与脚本。
+>
+> 一键安装说明：Loon / Stash 使用官方 HTTPS 跳转页，在 GitHub 页面可直接点击「一键安装」；Surge / Egern / Shadowrocket 为本地 URL Scheme（GitHub 会过滤非 HTTP(S) 链接），复制后在 Safari 地址栏打开即可一键拉起安装，也可复制原始链接在客户端内导入。
+
+## 模块列表
+
+| 模块 | 目录标识 | 功能简介 | 自动同步 |
+| --- | --- | --- | --- |
+| [高德去广告](#高德去广告amap) | `amap` | 清理高德我的/打车/首页与附近广告（保留订单卡片） | 是（每日） |
+| [微信去广告](#微信去广告wechat) | `wechat` | 清理公众号文章广告及微信/小程序广告域名与遥测 | 是（每日） |
+| [IPPure 纯净度检测](#ippure-纯净度检测ippure) | `ippure` | 面板展示出口 IP 纯净度、节点、位置、ASN 与风险评分 | 否 |
+| [iReloc Anti-Snapback](#ireloc-anti-snapbackireloc) | `ireloc` | 拦截 Apple `gs-loc` 定位校验域名，防止虚拟定位回弹 | 否 |
+| [Telegram 跳转](#telegram-跳转telegram) | `telegram` | 将 `t.me` / `telegram.me` / `telegram.dog` 重定向到指定客户端 | 否 |
+| [谷歌中国重定向](#谷歌中国重定向google) | `google` | 将 `g.cn` / `google.cn` 307 重定向至 `www.google.com` | 否 |
+
+---
+
+## 高德去广告（`amap`）
+
+合并 `ddgksf2013` 与 `QingRex/LoonKissSurge` 规则并本地托管配套脚本，重点清理：
+
+- **我的页面**：猜你喜欢、达人任务与推广卡片（保留订单卡片）
+- **打车页面**：活动专区、半价任务卡、推荐弹窗及角标
+- **首页 / 附近**：开屏广告、底部信息流、附近推荐、悬浮入口及红点
+
+### 安装
+
+| 客户端 | 原始链接 | 一键安装 |
+| --- | --- | --- |
+| **Surge** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/Amap-Remove-Ads.sgmodule` | `surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Famap%2FAmap-Remove-Ads.sgmodule` |
+| **Egern** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/Amap-Remove-Ads.sgmodule` | `egern:///modules/new?name=%E9%AB%98%E5%BE%B7%E5%8E%BB%E5%B9%BF%E5%91%8A&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Famap%2FAmap-Remove-Ads.sgmodule` |
+| **Loon** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/amap/Amap-Remove-Ads.plugin` | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Famap%2FAmap-Remove-Ads.plugin) |
+| **Stash** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/amap/Amap-Remove-Ads.stoverride` | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/amap/Amap-Remove-Ads.stoverride) |
+| **Shadowrocket** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/amap/Amap-Remove-Ads.module` | `shadowrocket://install?module=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Famap%2FAmap-Remove-Ads.module` |
+
+> 每日通过 GitHub Actions 自动同步上游规则与脚本。
+
+---
+
+## 微信去广告（`wechat`）
+
+合并 `Choler` / `NobyDa`、`RuCu6` 与 `QingRex/LoonKissSurge` 规则，清理公众号文章广告与微信/小程序广告域名及遥测：
+
+- **公众号文章**：文中/底部广告、CPS 带货、瀑布流推荐、相关阅读/搜索及扩展字段净化
+- **广告与遥测拦截**：`wxs.qq.com`、`wxsnsdy*`、`wxsmsdy.video.qq.com`、`wetelemetry.weixin.qq.com` 及 `mp.weixin.qq.com` QUIC 回退
+
+### 安装
+
+| 客户端 | 原始链接 | 一键安装 |
+| --- | --- | --- |
+| **Surge** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/WeChat-Remove-Ads.sgmodule` | `surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fwechat%2FWeChat-Remove-Ads.sgmodule` |
+| **Egern** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/WeChat-Remove-Ads.sgmodule` | `egern:///modules/new?name=%E5%BE%AE%E4%BF%A1%E5%8E%BB%E5%B9%BF%E5%91%8A&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fwechat%2FWeChat-Remove-Ads.sgmodule` |
+| **Loon** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/wechat/WeChat-Remove-Ads.plugin` | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Fwechat%2FWeChat-Remove-Ads.plugin) |
+| **Stash** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/wechat/WeChat-Remove-Ads.stoverride` | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/wechat/WeChat-Remove-Ads.stoverride) |
+| **Shadowrocket** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/wechat/WeChat-Remove-Ads.module` | `shadowrocket://install?module=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Fwechat%2FWeChat-Remove-Ads.module` |
+
+> 每日通过 GitHub Actions 自动同步上游规则与脚本。
+
+---
+
+## IPPure 纯净度检测（`ippure`）
+
+面板模块，基于 IPPure 接口（`https://my.ippure.com/v1/info`）展示出口 IP 纯净度与网络属性。
+
+### 安装
+
+| 客户端 | 原始链接 | 一键安装 |
+| --- | --- | --- |
+| **Surge** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/IPPure.sgmodule` | `surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fippure%2FIPPure.sgmodule` |
+| **Egern** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/IPPure.sgmodule` | `egern:///modules/new?name=IPPure%20%E7%BA%AF%E5%87%80%E5%BA%A6%E6%A3%80%E6%B5%8B&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fippure%2FIPPure.sgmodule` |
+| **Loon** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/ippure/IPPure.plugin` | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Fippure%2FIPPure.plugin) |
+| **Stash** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ippure/IPPure.stoverride` | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ippure/IPPure.stoverride) |
+| **Shadowrocket** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/ippure/IPPure.module` | `shadowrocket://install?module=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Fippure%2FIPPure.module` |
+
+### 展示内容
+
+- **IP**：出口 IP 与简明属性标签
+- **节点**：当前请求命中的出口节点名称
+- **位置**：国旗、国家与城市/地区
+- **ASN**：自治系统编号与归属组织
+- **属性**：`住宅 IP` / `机房 IP`、`原生 IP` / `广播 IP`
+- **风险**：`fraudScore` 评分与风险等级
+- **时区**（可选）：通过 `SHOW_TIMEZONE` 开启
+
+### 参数
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `TITLE` | `IPPure` | 面板标题 |
+| `TIMEOUT` | `8` | 超时秒数（2–14） |
+| `SHOW_TIMEZONE` | `0` | 显示时区（`1` 开 / `0` 关） |
+
+---
+
+## iReloc Anti-Snapback（`ireloc`）
+
+拦截 Apple Wi-Fi/基站定位校验域名（`gs-loc`），防止远距离虚拟定位回弹。
+
+### 安装
+
+| 客户端 | 原始链接 | 一键安装 |
+| --- | --- | --- |
+| **Surge** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ireloc/iReloc-Anti-Snapback.sgmodule` | `surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fireloc%2FiReloc-Anti-Snapback.sgmodule` |
+| **Egern** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ireloc/iReloc-Anti-Snapback.sgmodule` | `egern:///modules/new?name=iReloc%20Anti-Snapback&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fireloc%2FiReloc-Anti-Snapback.sgmodule` |
+| **Loon** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/ireloc/iReloc-Anti-Snapback.plugin` | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Fireloc%2FiReloc-Anti-Snapback.plugin) |
+| **Stash** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ireloc/iReloc-Anti-Snapback.stoverride` | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ireloc/iReloc-Anti-Snapback.stoverride) |
+| **Shadowrocket** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/ireloc/iReloc-Anti-Snapback.module` | `shadowrocket://install?module=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Fireloc%2FiReloc-Anti-Snapback.module` |
+
+### 规则
+
+| 类型 | 匹配 | 策略 |
+| --- | --- | --- |
+| `DOMAIN-SUFFIX` | `gs-loc.apple.com` | `REJECT` |
+| `DOMAIN-SUFFIX` | `gs-loc-cn.apple.com` | `REJECT` |
+| `DOMAIN-KEYWORD` | `gs-loc.` / `gs-loc-` | `REJECT` |
+
+---
+
+## Telegram 跳转（`telegram`）
+
+将 `t.me`、`telegram.me`、`telegram.dog` 链接重定向到指定 Telegram 客户端。
+
+### 安装
+
+| 客户端 | 原始链接 | 一键安装 |
+| --- | --- | --- |
+| **Surge** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/Telegram302.sgmodule` | `surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Ftelegram%2FTelegram302.sgmodule` |
+| **Egern** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/Telegram302.sgmodule` | `egern:///modules/new?name=Telegram302&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Ftelegram%2FTelegram302.sgmodule` |
+| **Loon** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/telegram/Telegram302.plugin` | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Ftelegram%2FTelegram302.plugin) |
+| **Stash** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/telegram/Telegram302.stoverride` | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/telegram/Telegram302.stoverride) |
+| **Shadowrocket** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/telegram/Telegram302.module` | `shadowrocket://install?module=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Ftelegram%2FTelegram302.module` |
+
+### 参数
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CLIENT` | `Reza` | 目标客户端（不区分大小写），选 `Telegram` 时不重定向 |
+
+支持客户端：`Telegram`、`Reza`、`Nagram`、`Swiftgram`、`Turrit`、`iMe`、`Nicegram`、`Lingogram`
+
+### 支持链接
+
+- 用户/频道/群组/Bot：`t.me/name`、`t.me/bot?start=xxx`、`t.me/bot/app?startapp=xxx`
+- 帖子与话题：`t.me/name/123`、`t.me/name/12/123`、`t.me/s/name/123`
+- 私有帖子：`t.me/c/1234567890/123`、`t.me/c/1234567890/12/123`
+- 邀请/电话/Boost：`t.me/+invite`、`t.me/joinchat/invite`、`t.me/+86138...`、`t.me/boost/name`、`t.me/boost?c=123`
+- 贴纸/表情/文件夹/主题/语言包：`addstickers`、`addemoji`、`addlist`、`addtheme`、`setlanguage`
+- 代理与分享：`t.me/proxy?...`、`t.me/socks?...`、`t.me/share?url=...`
+
+---
+
+## 谷歌中国重定向（`google`）
+
+将 `g.cn` / `google.cn` 通过 `307` 重定向至 `https://www.google.com`（保留路径与参数）。
+
+### 安装
+
+| 客户端 | 原始链接 | 一键安装 |
+| --- | --- | --- |
+| **Surge** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/google/google307.sgmodule` | `surge:///install-module?url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fgoogle%2Fgoogle307.sgmodule` |
+| **Egern** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/google/google307.sgmodule` | `egern:///modules/new?name=%E8%B0%B7%E6%AD%8C%E4%B8%AD%E5%9B%BD%E9%87%8D%E5%AE%9A%E5%90%91&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fgoogle%2Fgoogle307.sgmodule` |
+| **Loon** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/google/google307.plugin` | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Fgoogle%2Fgoogle307.plugin) |
+| **Stash** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/google/google307.stoverride` | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/google/google307.stoverride) |
+| **Shadowrocket** | `https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/google/google307.module` | `shadowrocket://install?module=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Fgoogle%2Fgoogle307.module` |
+
+### MITM 主机名
+
+`g.cn`、`www.g.cn`、`google.cn`、`www.google.cn`
