@@ -93,6 +93,7 @@ export async function raw(request, env, ctx, url = new URL(request.url)) {
     // The API's ref parameter handles branch names containing slashes unambiguously.
     const target = new URL(`${apiRoot(cfg, repo)}/raw/${encodePath(filePath)}`);
     target.searchParams.set('ref', ref);
+    target.searchParams.set('_t', String(Math.floor(Date.now() / 60000)));
     const headers = giteaHeaders(env, info.requiresAuth);
     headers.Accept = '*/*';
     if (hasRange) {
