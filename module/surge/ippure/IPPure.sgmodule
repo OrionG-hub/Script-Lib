@@ -3,8 +3,8 @@
 #!author=Orion
 #!category=网络检测
 #!homepage=https://ippure.com
-#!arguments=TITLE:IPPure 纯净度,TIMEOUT:8,SHOW_TIMEZONE:0
-#!arguments-desc=TITLE：面板标题，默认「IPPure 纯净度」。\nTIMEOUT：请求超时秒数，默认 8。\nSHOW_TIMEZONE：是否显示时区（1 显示，0 隐藏），默认 0。
+#!arguments=TITLE:IPPure,TIMEOUT:8,SHOW_TIMEZONE:0
+#!arguments-desc=TITLE：面板标题，默认「IPPure」。\nTIMEOUT：请求超时秒数，默认 8。\nSHOW_TIMEZONE：是否显示时区（1 显示，0 隐藏），默认 0。
 
 [Panel]
 IPPure = script-name=IPPure

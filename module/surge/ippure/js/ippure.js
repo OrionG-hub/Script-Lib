@@ -69,7 +69,7 @@ function formatAttributes(data) {
 
 function main() {
   const args = parseArgs(typeof $argument === "string" ? $argument : "");
-  const title = args.TITLE || "IPPure 纯净度";
+  const title = args.TITLE || "IPPure";
   const timeout = Math.max(2, Number(args.TIMEOUT) || 8);
   const showTimezone = args.SHOW_TIMEZONE === "1";
 
@@ -110,16 +110,29 @@ function main() {
       }
 
       const risk = getRiskMeta(data.fraudScore);
+      const scoreText = typeof data.fraudScore === "number" ? `${data.fraudScore}分` : "未知";
+      const flag = countryCodeToFlag(data.countryCode);
+      const shortAttrs = [
+        typeof data.isResidential === "boolean" ? (data.isResidential ? "住宅" : "机房") : "",
+        typeof data.isBroadcast === "boolean" ? (data.isBroadcast ? "广播" : "原生") : "",
+      ].filter(Boolean);
+      const summaryLine = [
+        flag ? `${flag} ${data.ip || "未知"}` : data.ip || "未知",
+        shortAttrs.join("·"),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+
       const asnText = data.asn
         ? `AS${data.asn}${data.asOrganization ? ` ${data.asOrganization}` : ""}`
         : data.asOrganization || "未知";
 
       const lines = [
-        `IP：${data.ip || "未知"}`,
+        summaryLine,
         `位置：${formatLocation(data)}`,
         `ASN：${asnText}`,
         `属性：${formatAttributes(data)}`,
-        `风险：${typeof data.fraudScore === "number" ? `${data.fraudScore} 分` : "未知"}（${risk.label}）`,
+        `风险：${scoreText}（${risk.label}）`,
       ];
 
       if (showTimezone && data.timezone) {
@@ -127,7 +140,7 @@ function main() {
       }
 
       $done({
-        title,
+        title: `${title} · ${scoreText} (${risk.label})`,
         content: lines.join("\n"),
         icon: risk.icon,
         "icon-color": risk.color,
