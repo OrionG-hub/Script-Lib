@@ -54,7 +54,7 @@ export async function upstream(url, options = {}) {
         // Workers supports only follow/manual; reject redirects before forwarding credentials.
         const response = await fetch(url, {
             ...options,
-            cache: 'no-store',
+            headers: { 'Cache-Control': 'no-cache', ...options.headers },
             cf: { cacheTtl: 0, cacheEverything: false, ...options.cf },
             redirect: 'manual',
             signal: AbortSignal.timeout(15000)
