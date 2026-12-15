@@ -1,8 +1,6 @@
 # Orion Script Lib
 
-个人常用脚本集合，当前包含 macOS Homebrew 升级维护、TeleBox 部署管理，以及基于 Cloudflare Worker 的 Telegram Bot 工具。
-
-> 这些脚本大多会安装依赖、改动服务进程或访问第三方 API。运行前请先通读对应脚本，并确认变量、路径、账号信息已经按自己的环境修改。
+个人常用脚本与代理资源集合，包含 Surge 模块、分流规则、Sub-Store 脚本、Emby 图标库、macOS Homebrew 升级维护、TeleBox 部署管理及 Cloudflare Worker 工具。
 
 ## 目录结构
 
@@ -10,24 +8,27 @@
 .
 ├── Cloudflare/
 │   ├── shlink/
-│   │   ├── README.md
-│   │   └── src/
 │   ├── lskypro-bot/
-│   │   ├── README.md
-│   │   └── lskypro-telegram-worker.js
 │   └── tg-bot/
-│       ├── README.md
-│       └── worker.js
 ├── Homebrew/
 │   ├── README.md
 │   └── brew-upgrade-manager.sh
-├── module/surge/testflight/
-│   ├── TestFlight-NoBoxJS.sgmodule
-│   ├── TestFlight.request.js
-│   └── TestFlight.response.js
-├── shortcuts/testflight/
-│   ├── TestFlight-Accounts.shortcut
-│   └── README.md
+├── icons/
+│   └── Sakura-EmbyIcon/
+├── module/surge/
+│   ├── amap/
+│   ├── google/
+│   ├── ippure/
+│   ├── ireloc/
+│   ├── telegram/
+│   └── wechat/
+├── rule/wechat/
+│   ├── README.md
+│   ├── WeChat.list
+│   └── WeChat-IP.list
+├── substore/
+│   ├── README.md
+│   └── rename.js
 └── Telebox/
     ├── README.md
     ├── installTeleBox.sh
@@ -35,10 +36,19 @@
     └── telebox-docker.sh
 ```
 
-## 脚本说明
+## 内容说明
 
 | 路径 | 用途 | 适用环境 |
 | --- | --- | --- |
+| `module/surge/amap/` | 高德地图去广告模块（每日自动同步上游） | Surge |
+| `module/surge/wechat/` | 微信去广告模块（每日自动同步上游） | Surge |
+| `module/surge/ippure/` | IPPure IP 纯净度检测面板 | Surge |
+| `module/surge/ireloc/` | iReloc 虚拟定位防回弹模块 | Surge |
+| `module/surge/google/` | Google 搜索域名 307 重定向模块 | Surge |
+| `module/surge/telegram/` | Telegram 链接 302 客户端重定向模块 | Surge |
+| `rule/wechat/` | 微信与海外 WeChat 直连规则集（`WeChat.list` / `WeChat-IP.list`，每日同步上游） | Surge / Loon / Clash / Stash / Egern / Shadowrocket |
+| `substore/rename.js` | Sub-Store 节点批量重命名脚本 | Sub-Store |
+| `icons/Sakura-EmbyIcon/` | Emby 透明图标库与索引（每日同步上游） | Emby / 代理客户端 |
 | `Homebrew/brew-upgrade-manager.sh` | 更新 Homebrew、执行 `brew doctor`、升级 Formulae 和 Casks、清理旧缓存 | macOS |
 | `Telebox/installTeleBox.sh` | TeleBox 一键全新安装脚本，清理旧 TeleBox 后使用 PM2 托管运行 | Debian / Ubuntu |
 | `Telebox/telebox.sh` | TeleBox 生产级部署脚本，包含依赖检查、部署、登录、PM2 守护和开机自启 | Debian / Ubuntu |
@@ -46,18 +56,21 @@
 | `Cloudflare/tg-bot/worker.js` | Telegram 双向客服 Bot 的 Cloudflare Worker 代码，使用 D1 存储配置、用户和消息状态 | Cloudflare Workers |
 | `Cloudflare/lskypro-bot/lskypro-telegram-worker.js` | Telegram 图片上传 Bot 的 Cloudflare Worker 代码，把图片上传到 Lsky Pro 并返回 Markdown 链接 | Cloudflare Workers |
 | `Cloudflare/shlink/src/index.js` | Telegram 短链 Bot 与 Gitea Raw 代理 | Cloudflare Workers |
-| `module/surge/testflight/` | TestFlight 无 BoxJS 地区及通用应用测试模块，含配套本地脚本 | Surge |
-| `shortcuts/testflight/` | 选择并复制账号后打开 TestFlight，辅助手动登录 | iOS 快捷指令 |
 
 各目录的详细说明：
 
+- `module/surge/amap/README.md`
+- `module/surge/wechat/README.md`
+- `module/surge/ippure/README.md`
+- `module/surge/ireloc/README.md`
+- `module/surge/telegram/README.md`
+- `rule/wechat/README.md`
+- `substore/README.md`
 - `Homebrew/README.md`
 - `Telebox/README.md`
 - `Cloudflare/shlink/README.md`
 - `Cloudflare/tg-bot/README.md`
 - `Cloudflare/lskypro-bot/README.md`
-- `module/surge/testflight/README.md`
-- `shortcuts/testflight/README.md`
 
 ## 快速使用
 

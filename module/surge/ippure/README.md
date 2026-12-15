@@ -5,7 +5,7 @@ Surge 面板模块，基于 IPPure 接口（`https://my.ippure.com/v1/info`）�
 ## 安装
 
 ```text
-https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/ippure/IPPure.sgmodule
+https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/IPPure.sgmodule
 ```
 
 ## 展示内容

@@ -10,4 +10,4 @@
 IPPure = script-name=IPPure
 
 [Script]
-IPPure = type=generic, script-path=https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js, timeout=15, argument="TITLE={{{TITLE}}}&TIMEOUT={{{TIMEOUT}}}&SHOW_TIMEZONE={{{SHOW_TIMEZONE}}}"
+IPPure = type=generic, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js, timeout=15, argument="TITLE={{{TITLE}}}&TIMEOUT={{{TIMEOUT}}}&SHOW_TIMEZONE={{{SHOW_TIMEZONE}}}"

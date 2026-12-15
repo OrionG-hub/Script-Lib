@@ -9,7 +9,7 @@ Surge 模块，合并 `ddgksf2013` 与 `QingRex/LoonKissSurge` 规则并本地�
 ## 安装
 
 ```text
-https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/amap/Amap-Remove-Ads.sgmodule
+https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/Amap-Remove-Ads.sgmodule
 ```
 
 > 每日通过 GitHub Actions 自动同步上游规则与脚本。

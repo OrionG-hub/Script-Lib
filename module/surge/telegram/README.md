@@ -5,7 +5,7 @@ Surge 模块，将 `t.me`、`telegram.me`、`telegram.dog` 链接重定向到指
 ## 安装
 
 ```text
-https://raw.githubusercontent.com/OrionCai/Orion-Script-Lib/refs/heads/master/module/surge/telegram/Telegram302.sgmodule
+https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/Telegram302.sgmodule
 ```
 
 ## 参数
