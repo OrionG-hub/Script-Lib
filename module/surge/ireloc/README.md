@@ -4,9 +4,10 @@ Surge 模块，拦截 Apple Wi-Fi/基站定位校验域名（`gs-loc`），防�
 
 ## 安装
 
-```text
-https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ireloc/iReloc-Anti-Snapback.sgmodule
-```
+- **Surge / Egern**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ireloc/iReloc-Anti-Snapback.sgmodule`
+- **Loon**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/ireloc/iReloc-Anti-Snapback.plugin`
+- **Stash**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ireloc/iReloc-Anti-Snapback.stoverride`
+- **Shadowrocket**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/ireloc/iReloc-Anti-Snapback.module`
 
 ## 规则
 

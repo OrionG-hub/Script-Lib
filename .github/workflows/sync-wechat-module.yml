@@ -9,6 +9,7 @@ on:
       - master
     paths:
       - .github/scripts/sync-wechat-module.py
+      - .github/scripts/render_client_modules.py
       - .github/workflows/sync-wechat-module.yml
 
 permissions:
@@ -33,12 +34,17 @@ jobs:
       - name: Commit changes
         shell: bash
         run: |
-          git add -A -- module/surge/wechat/WeChat-Remove-Ads.sgmodule module/surge/wechat/js/wechat-ad.js
+          git add -A -- \
+            module/surge/wechat/WeChat-Remove-Ads.sgmodule \
+            module/surge/wechat/js/wechat-ad.js \
+            module/loon/wechat/WeChat-Remove-Ads.plugin \
+            module/stash/wechat/WeChat-Remove-Ads.stoverride \
+            module/shadowrocket/wechat/WeChat-Remove-Ads.module
           if git diff --cached --quiet; then
             exit 0
           fi
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m '🔧 chore(surge): 同步微信去广告模块上游规则与脚本' \
-            -m '* 自动同步上游微信公众号/小程序与 NobyDa 脚本并保留本地优化'
+            commit -m '🔧 chore(module): 同步微信去广告多端模块上游规则与脚本' \
+            -m '* 自动同步上游微信公众号/小程序与 NobyDa 脚本，并生成 Surge / Loon / Stash / Shadowrocket 模块'
           git push

@@ -59,16 +59,27 @@ function cleanAdFields(obj, isAppmsgAd) {
     return changed;
 }
 
-const body = typeof $response !== "undefined" ? $response.body : "";
-if (!body) {
-    $done({});
+const reqUrl = typeof $request !== "undefined" ? ($request.url || "") : "";
+const isAppmsgAd = /\/mp\/getappmsgad(?:\?|$)/i.test(reqUrl);
+
+if (typeof $response === "undefined" && isAppmsgAd) {
+    $done({
+        response: {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+            body: '{"base_resp":{"ret":0,"errmsg":"ok"},"advertisement_num":0,"advertisement_info":[]}'
+        }
+    });
 } else {
-    try {
-        const parsed = JSON.parse(body);
-        const url = typeof $request !== "undefined" ? ($request.url || "") : "";
-        const isAppmsgAd = /\/mp\/getappmsgad(?:\?|$)/i.test(url);
-        $done(cleanAdFields(parsed, isAppmsgAd) ? { body: JSON.stringify(parsed) } : {});
-    } catch (_) {
+    const body = typeof $response !== "undefined" ? $response.body : "";
+    if (!body) {
         $done({});
+    } else {
+        try {
+            const parsed = JSON.parse(body);
+            $done(cleanAdFields(parsed, isAppmsgAd) ? { body: JSON.stringify(parsed) } : {});
+        } catch (_) {
+            $done({});
+        }
     }
 }

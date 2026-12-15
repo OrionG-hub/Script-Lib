@@ -333,9 +333,16 @@ def main(argv: list[str]) -> int:
     rendered = build_module(qx_content, kelee_content, args.script_url)
     mod_changed = write_if_changed(args.output, rendered)
     js_changed = write_if_changed(args.js_output, script_content)
+
+    from render_client_modules import sync_derived_from_sgmodule
+
+    derived = sync_derived_from_sgmodule(args.output)
+    derived_msg = "".join(
+        f", {k}={'updated' if v else 'unchanged'}" for k, v in derived.items()
+    )
     print(
         f"Sync complete: module={'updated' if mod_changed else 'unchanged'}, "
-        f"script={'updated' if js_changed else 'unchanged'}"
+        f"script={'updated' if js_changed else 'unchanged'}{derived_msg}"
     )
     return 0
 

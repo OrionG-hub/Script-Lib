@@ -1,0 +1,11 @@
+#!name = iReloc Anti-Snapback
+#!desc = 屏蔽 Apple 定位校验域名（gs-loc），防止虚拟定位回弹。
+#!author = Orion
+#!tag = 定位辅助
+#!system = iOS,iPadOS,macOS
+
+[Rule]
+DOMAIN-SUFFIX,gs-loc.apple.com,REJECT
+DOMAIN-SUFFIX,gs-loc-cn.apple.com,REJECT
+DOMAIN-KEYWORD,gs-loc.,REJECT
+DOMAIN-KEYWORD,gs-loc-,REJECT

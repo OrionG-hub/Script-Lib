@@ -1,0 +1,10 @@
+#!name=IPPure 纯净度检测
+#!desc=检测当前出口节点、IP 纯净度、归属地、ASN、住宅/原生属性及风险评分。
+#!author=Orion
+#!category=网络检测
+#!homepage=https://ippure.com
+#!arguments=TITLE:IPPure,TIMEOUT:8,SHOW_TIMEZONE:0
+#!arguments-desc=TITLE：面板标题\nTIMEOUT：超时秒数（默认 8）\nSHOW_TIMEZONE：显示时区（1 开 / 0 关）
+
+[Script]
+IPPure = type=generic, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js, timeout=15, argument="TITLE={{{TITLE}}}&TIMEOUT={{{TIMEOUT}}}&SHOW_TIMEZONE={{{SHOW_TIMEZONE}}}"

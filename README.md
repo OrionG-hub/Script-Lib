@@ -15,13 +15,11 @@
 │   └── brew-upgrade-manager.sh
 ├── icons/
 │   └── Sakura-EmbyIcon/
-├── module/surge/
-│   ├── amap/
-│   ├── google/
-│   ├── ippure/
-│   ├── ireloc/
-│   ├── telegram/
-│   └── wechat/
+├── module/
+│   ├── surge/
+│   ├── loon/
+│   ├── stash/
+│   └── shadowrocket/
 ├── rule/wechat/
 │   ├── README.md
 │   ├── WeChat.list
@@ -40,12 +38,10 @@
 
 | 路径 | 用途 | 适用环境 |
 | --- | --- | --- |
-| `module/surge/amap/` | 高德地图去广告模块（每日自动同步上游） | Surge |
-| `module/surge/wechat/` | 微信去广告模块（每日自动同步上游） | Surge |
-| `module/surge/ippure/` | IPPure IP 纯净度检测面板 | Surge |
-| `module/surge/ireloc/` | iReloc 虚拟定位防回弹模块 | Surge |
-| `module/surge/google/` | Google 搜索域名 307 重定向模块 | Surge |
-| `module/surge/telegram/` | Telegram 链接 302 客户端重定向模块 | Surge |
+| `module/surge/` | Surge 模块（`.sgmodule`，高德/微信每日自动同步） | Surge / Egern |
+| `module/loon/` | Loon 插件（`.plugin`，与 Surge 同步生成） | Loon |
+| `module/stash/` | Stash 覆写（`.stoverride`，与 Surge 同步生成） | Stash |
+| `module/shadowrocket/` | Shadowrocket 模块（`.module`，与 Surge 同步生成） | Shadowrocket |
 | `rule/wechat/` | 微信与海外 WeChat 直连规则集（`WeChat.list` / `WeChat-IP.list`，每日同步上游） | Surge / Loon / Clash / Stash / Egern / Shadowrocket |
 | `substore/rename.js` | Sub-Store 节点批量重命名脚本 | Sub-Store |
 | `icons/Sakura-EmbyIcon/` | Emby 透明图标库与索引（每日同步上游） | Emby / 代理客户端 |

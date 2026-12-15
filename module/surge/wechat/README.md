@@ -7,8 +7,9 @@ Surge 模块，合并 `Choler` / `NobyDa`、`RuCu6` 与 `QingRex/LoonKissSurge` 
 
 ## 安装
 
-```text
-https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/WeChat-Remove-Ads.sgmodule
-```
+- **Surge / Egern**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/WeChat-Remove-Ads.sgmodule`
+- **Loon**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/wechat/WeChat-Remove-Ads.plugin`
+- **Stash**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/wechat/WeChat-Remove-Ads.stoverride`
+- **Shadowrocket**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/wechat/WeChat-Remove-Ads.module`
 
 > 每日通过 GitHub Actions 自动同步上游规则与脚本。

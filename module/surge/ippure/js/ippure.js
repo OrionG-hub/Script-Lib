@@ -7,7 +7,20 @@ const API_URL = "https://my.ippure.com/v1/info";
 
 function parseArgs(raw) {
   const args = {};
-  if (!raw || typeof raw !== "string") return args;
+  if (!raw) return args;
+  if (typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw)) {
+      if (v === undefined || v === null) continue;
+      if (typeof v === "boolean") {
+        args[k] = v ? "1" : "0";
+      } else {
+        const s = String(v).trim();
+        args[k] = s === "true" ? "1" : s === "false" ? "0" : s;
+      }
+    }
+    return args;
+  }
+  if (typeof raw !== "string") return args;
   for (const part of raw.split("&")) {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
@@ -81,16 +94,23 @@ function getNodeName(callback) {
 }
 
 function failPanel(title, content) {
+  const isPanelEnv =
+    typeof $environment !== "undefined" &&
+    Boolean($environment["surge-version"] || $environment["stash-version"]);
+  if (!isPanelEnv && typeof $notification !== "undefined") {
+    $notification.post(title, content, "");
+  }
   $done({
     title,
     content,
     icon: "exclamationmark.triangle.fill",
     "icon-color": "#EF4444",
+    backgroundColor: "#EF4444",
   });
 }
 
 function main() {
-  const args = parseArgs(typeof $argument === "string" ? $argument : "");
+  const args = parseArgs(typeof $argument !== "undefined" ? $argument : "");
   const title = args.TITLE || "IPPure";
   const timeout = Math.min(14, Math.max(2, Number(args.TIMEOUT) || 8));
   const showTimezone = args.SHOW_TIMEZONE === "1";
@@ -154,11 +174,20 @@ function main() {
           lines.push(`时区：${data.timezone}`);
         }
 
+        const panelTitle = `${title} · ${scoreText} (${risk.label})`;
+        const isPanelEnv =
+          typeof $environment !== "undefined" &&
+          Boolean($environment["surge-version"] || $environment["stash-version"]);
+        if (!isPanelEnv && typeof $notification !== "undefined") {
+          $notification.post(panelTitle, summaryLine, lines.slice(1).join("\n"));
+        }
+
         $done({
-          title: `${title} · ${scoreText} (${risk.label})`,
+          title: panelTitle,
           content: lines.join("\n"),
           icon: risk.icon,
           "icon-color": risk.color,
+          backgroundColor: risk.color,
         });
       });
     }

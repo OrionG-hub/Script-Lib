@@ -159,7 +159,13 @@ function createDeepLink(scheme, path, query) {
 }
 
 const method = ($request.method || "GET").toUpperCase();
-const client = (typeof $argument === "string" ? $argument : "").trim().toLowerCase() || "reza";
+const rawClient =
+  typeof $argument === "string"
+    ? $argument
+    : $argument && typeof $argument === "object"
+      ? $argument.CLIENT || $argument.client || ""
+      : "";
+const client = String(rawClient).trim().toLowerCase() || "reza";
 const scheme = SCHEME[client];
 
 if (method !== "GET" || client === "telegram" || !scheme) {

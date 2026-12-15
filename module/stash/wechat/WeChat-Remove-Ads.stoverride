@@ -1,0 +1,44 @@
+name: "微信去广告"
+desc: "微信公众号、小程序去广告及遥测拦截。"
+author: "Choler, NobyDa, RuCu6, 可莉🅥 (Upstream) / Orion"
+category: "去广告"
+icon: "https://raw.githubusercontent.com/luestr/IconResource/main/App_icon/120px/Weixin.png"
+openUrl: "https://apps.apple.com/app/id414478124"
+date: "2025-05-13 15:17:08"
+
+rules:
+  - AND,((DOMAIN,mp.weixin.qq.com),(NETWORK,UDP),(DST-PORT,443)),REJECT
+  - DOMAIN-SUFFIX,wxs.qq.com,REJECT
+  - DOMAIN,wxsmsdy.video.qq.com,REJECT
+  - DOMAIN,wxsnsad.tc.qq.com,REJECT
+  - DOMAIN,ad.weixin.qq.com,REJECT
+  - DOMAIN,badjs.weixinbridge.com,REJECT
+  - DOMAIN,apd-pcdnwxstat.teg.tencent-cloud.net,REJECT
+  - DOMAIN,wetelemetry.weixin.qq.com,REJECT
+  - DOMAIN,dns.weixin.qq.com,REJECT
+  - DOMAIN,dns.weixin.qq.com.cn,REJECT
+  - DOMAIN,udns.weixin.qq.com,REJECT
+  - DOMAIN,aedns.weixin.qq.com,REJECT
+  - DOMAIN-KEYWORD,wxsnsdy,REJECT
+
+http:
+  mitm:
+    - "mp.weixin.qq.com"
+  url-rewrite:
+    - >-
+      ^https?:\/\/mp\.weixin\.qq\.com\/mp\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad|searchkeywordreport|relatedsearchword)(?:\?|$) - reject-dict
+  script:
+    - match: "^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/getappmsgad(?:\\?|$)"
+      name: "微信公众号文章广告拦截"
+      type: request
+      timeout: 5
+    - match: "^https?:\\/\\/mp\\.weixin\\.qq\\.com\\/mp\\/getappmsgext(?:\\?|$)"
+      name: "微信公众号文章广告拦截"
+      type: response
+      require-body: true
+      timeout: 5
+
+script-providers:
+  "微信公众号文章广告拦截":
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js"
+    interval: 86400

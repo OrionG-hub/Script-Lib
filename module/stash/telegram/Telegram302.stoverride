@@ -1,0 +1,21 @@
+name: "Telegram302"
+desc: "将 Telegram 链接重定向到指定客户端（默认 Reza）。"
+author: "pandaX (Upstream) / Orion"
+category: "重定向"
+
+http:
+  mitm:
+    - "t.me"
+    - "telegram.me"
+    - "telegram.dog"
+  script:
+    - match: "^https?://(?:t\\.me|telegram\\.me|telegram\\.dog)/.+"
+      name: "Telegram 链接重定向"
+      type: request
+      timeout: 5
+      argument: "Reza"
+
+script-providers:
+  "Telegram 链接重定向":
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/js/Telegram302.js"
+    interval: 86400

@@ -4,9 +4,10 @@ Surge 面板模块，基于 IPPure 接口（`https://my.ippure.com/v1/info`）�
 
 ## 安装
 
-```text
-https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/IPPure.sgmodule
-```
+- **Surge / Egern**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/IPPure.sgmodule`
+- **Loon**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/ippure/IPPure.plugin`
+- **Stash**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ippure/IPPure.stoverride`
+- **Shadowrocket**：`https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/ippure/IPPure.module`
 
 ## 展示内容
 

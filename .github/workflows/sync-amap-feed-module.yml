@@ -9,6 +9,7 @@ on:
       - master
     paths:
       - .github/scripts/sync-amap-feed-module.py
+      - .github/scripts/render_client_modules.py
       - .github/workflows/sync-amap-feed-module.yml
 
 permissions:
@@ -33,12 +34,17 @@ jobs:
       - name: Commit changes
         shell: bash
         run: |
-          git add -A -- module/surge/amap/Amap-Remove-Ads.sgmodule module/surge/amap/js/amap.js
+          git add -A -- \
+            module/surge/amap/Amap-Remove-Ads.sgmodule \
+            module/surge/amap/js/amap.js \
+            module/loon/amap/Amap-Remove-Ads.plugin \
+            module/stash/amap/Amap-Remove-Ads.stoverride \
+            module/shadowrocket/amap/Amap-Remove-Ads.module
           if git diff --cached --quiet; then
             exit 0
           fi
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m '🔧 chore(surge): 同步高德去广告模块上游规则与脚本' \
-            -m '* 自动同步上游重写规则（仅保留动态/信息流/附近推送）与配套 JS 脚本'
+            commit -m '🔧 chore(module): 同步高德去广告多端模块上游规则与脚本' \
+            -m '* 自动同步上游重写规则与脚本，并生成 Surge / Loon / Stash / Shadowrocket 模块'
           git push
