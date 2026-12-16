@@ -5,8 +5,8 @@
 
 const SCHEME = {
   telegram: "tg",
-  reza: "rg",
-  regram: "rg",
+  reza: "reza",
+  regram: "regram",
   nagram: "tg",
   swiftgram: "sg",
   turrit: "turrit",
