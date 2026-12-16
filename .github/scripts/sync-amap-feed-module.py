@@ -18,21 +18,21 @@ UPSTREAM_KELEE_SURGE_URL = (
     "Surge/Beta/%E9%AB%98%E5%BE%B7%E5%9C%B0%E5%9B%BE%E5%8E%BB%E5%B9%BF%E5%91%8A.beta.sgmodule"
 )
 SCRIPT_RAW_URL = (
-    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap.js"
+    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js"
 )
 AMDC_SCRIPT_RAW_URL = (
-    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amdc.js"
+    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amdc.js"
 )
 PROFILE_SCRIPT_RAW_URL = (
-    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap-profile-clean.js"
+    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js"
 )
 QUIC_BLOCK_RULE = "AND,((DOMAIN-SUFFIX,amap.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP"
 ORION_EXTRA_MAP_LOCAL = (
     '^https?:\\/\\/.*\\.amap\\.com\\/ws\\/info_bff\\/contentFeed data-type=text data="{}" status-code=200 header="Content-Type:application/json"',
     '^https?:\\/\\/.*\\.amap\\.com\\/ws\\/faas\\/amap-navigation\\/task-platform\\/ data-type=text data="{\\"code\\":1,\\"message\\":\\"Successful.\\",\\"result\\":true,\\"data\\":{}}" status-code=200 header="Content-Type:application/json"',
 )
-DEFAULT_OUTPUT = Path("module/surge/amap/Amap-Remove-Ads.sgmodule")
-DEFAULT_JS_OUTPUT = Path("module/surge/amap/js/amap.js")
+DEFAULT_OUTPUT = Path("module/amap/surge/Amap-Remove-Ads.sgmodule")
+DEFAULT_JS_OUTPUT = Path("module/amap/surge/js/amap.js")
 
 REQUEST_TIMEOUT = 30
 MAX_RETRIES = 3

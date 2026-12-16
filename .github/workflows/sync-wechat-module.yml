@@ -35,11 +35,11 @@ jobs:
         shell: bash
         run: |
           git add -A -- \
-            module/surge/wechat/WeChat-Remove-Ads.sgmodule \
-            module/surge/wechat/js/wechat-ad.js \
-            module/loon/wechat/WeChat-Remove-Ads.plugin \
-            module/stash/wechat/WeChat-Remove-Ads.stoverride \
-            module/shadowrocket/wechat/WeChat-Remove-Ads.module
+            module/wechat/surge/WeChat-Remove-Ads.sgmodule \
+            module/wechat/surge/js/wechat-ad.js \
+            module/wechat/loon/WeChat-Remove-Ads.plugin \
+            module/wechat/stash/WeChat-Remove-Ads.stoverride \
+            module/wechat/shadowrocket/WeChat-Remove-Ads.module
           if git diff --cached --quiet; then
             exit 0
           fi

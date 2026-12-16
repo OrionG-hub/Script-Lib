@@ -20,11 +20,11 @@ UPSTREAM_NOBYDA_JS_URL = (
     "https://raw.githubusercontent.com/NobyDa/Script/master/QuantumultX/File/Wechat.js"
 )
 SCRIPT_RAW_URL = (
-    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js"
+    "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/wechat/surge/js/wechat-ad.js"
 )
 
-DEFAULT_OUTPUT = Path("module/surge/wechat/WeChat-Remove-Ads.sgmodule")
-DEFAULT_JS_OUTPUT = Path("module/surge/wechat/js/wechat-ad.js")
+DEFAULT_OUTPUT = Path("module/wechat/surge/WeChat-Remove-Ads.sgmodule")
+DEFAULT_JS_OUTPUT = Path("module/wechat/surge/js/wechat-ad.js")
 
 REQUEST_TIMEOUT = 30
 MAX_RETRIES = 3

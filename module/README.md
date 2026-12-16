@@ -1,15 +1,15 @@
 # 自维护模块总览
 
-本目录集中存放多客户端代理模块，按客户端类型分目录维护，脚本统一托管在 `module/surge/*/js/` 下，Loon / Stash / Shadowrocket 版本由 Surge 模块同步生成。
+本目录集中存放多客户端代理模块，按模块名称分目录维护，每个模块下按客户端类型分目录存放，脚本统一托管在 `module/<模块>/surge/js/` 下，Loon / Stash / Shadowrocket 版本由 Surge 模块同步生成。
 
 ## 目录与同步机制
 
 | 客户端 | 目录 | 文件格式 | 说明 |
 | --- | --- | --- | --- |
-| **Surge / Egern** | `surge/` | `.sgmodule` | 主维护目录，内含配套脚本 `js/` |
-| **Loon** | `loon/` | `.plugin` | 与 Surge 同步生成 |
-| **Stash** | `stash/` | `.stoverride` | 与 Surge 同步生成 |
-| **Shadowrocket** | `shadowrocket/` | `.module` | 与 Surge 同步生成 |
+| **Surge / Egern** | `<模块>/surge/` | `.sgmodule` | 主维护目录，内含配套脚本 `js/` |
+| **Loon** | `<模块>/loon/` | `.plugin` | 与 Surge 同步生成 |
+| **Stash** | `<模块>/stash/` | `.stoverride` | 与 Surge 同步生成 |
+| **Shadowrocket** | `<模块>/shadowrocket/` | `.module` | 与 Surge 同步生成 |
 
 > 高德去广告（`amap`）与微信去广告（`wechat`）每日通过 GitHub Actions 自动同步上游规则与脚本。
 >
@@ -40,11 +40,11 @@
 
 | 客户端 | 原始链接 | 一键安装 |
 | --- | --- | --- |
-| **Surge** | [Amap-Remove-Ads.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/Amap-Remove-Ads.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Famap%2FAmap-Remove-Ads.sgmodule) |
-| **Egern** | [Amap-Remove-Ads.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/Amap-Remove-Ads.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=%E9%AB%98%E5%BE%B7%E5%8E%BB%E5%B9%BF%E5%91%8A&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Famap%2FAmap-Remove-Ads.sgmodule) |
-| **Loon** | [Amap-Remove-Ads.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/amap/Amap-Remove-Ads.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Famap%2FAmap-Remove-Ads.plugin) |
-| **Stash** | [Amap-Remove-Ads.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/amap/Amap-Remove-Ads.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/amap/Amap-Remove-Ads.stoverride) |
-| **Shadowrocket** | [Amap-Remove-Ads.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/amap/Amap-Remove-Ads.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Famap%2FAmap-Remove-Ads.module) |
+| **Surge** | [Amap-Remove-Ads.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/Amap-Remove-Ads.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Famap%2Fsurge%2FAmap-Remove-Ads.sgmodule) |
+| **Egern** | [Amap-Remove-Ads.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/Amap-Remove-Ads.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=%E9%AB%98%E5%BE%B7%E5%8E%BB%E5%B9%BF%E5%91%8A&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Famap%2Fsurge%2FAmap-Remove-Ads.sgmodule) |
+| **Loon** | [Amap-Remove-Ads.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/loon/Amap-Remove-Ads.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Famap%2Floon%2FAmap-Remove-Ads.plugin) |
+| **Stash** | [Amap-Remove-Ads.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/stash/Amap-Remove-Ads.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/stash/Amap-Remove-Ads.stoverride) |
+| **Shadowrocket** | [Amap-Remove-Ads.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/shadowrocket/Amap-Remove-Ads.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Famap%2Fshadowrocket%2FAmap-Remove-Ads.module) |
 
 > 每日通过 GitHub Actions 自动同步上游规则与脚本。
 
@@ -61,11 +61,11 @@
 
 | 客户端 | 原始链接 | 一键安装 |
 | --- | --- | --- |
-| **Surge** | [WeChat-Remove-Ads.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/WeChat-Remove-Ads.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fwechat%2FWeChat-Remove-Ads.sgmodule) |
-| **Egern** | [WeChat-Remove-Ads.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/WeChat-Remove-Ads.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=%E5%BE%AE%E4%BF%A1%E5%8E%BB%E5%B9%BF%E5%91%8A&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fwechat%2FWeChat-Remove-Ads.sgmodule) |
-| **Loon** | [WeChat-Remove-Ads.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/wechat/WeChat-Remove-Ads.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Fwechat%2FWeChat-Remove-Ads.plugin) |
-| **Stash** | [WeChat-Remove-Ads.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/wechat/WeChat-Remove-Ads.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/wechat/WeChat-Remove-Ads.stoverride) |
-| **Shadowrocket** | [WeChat-Remove-Ads.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/wechat/WeChat-Remove-Ads.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Fwechat%2FWeChat-Remove-Ads.module) |
+| **Surge** | [WeChat-Remove-Ads.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/wechat/surge/WeChat-Remove-Ads.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fwechat%2Fsurge%2FWeChat-Remove-Ads.sgmodule) |
+| **Egern** | [WeChat-Remove-Ads.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/wechat/surge/WeChat-Remove-Ads.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=%E5%BE%AE%E4%BF%A1%E5%8E%BB%E5%B9%BF%E5%91%8A&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fwechat%2Fsurge%2FWeChat-Remove-Ads.sgmodule) |
+| **Loon** | [WeChat-Remove-Ads.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/wechat/loon/WeChat-Remove-Ads.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fwechat%2Floon%2FWeChat-Remove-Ads.plugin) |
+| **Stash** | [WeChat-Remove-Ads.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/wechat/stash/WeChat-Remove-Ads.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/wechat/stash/WeChat-Remove-Ads.stoverride) |
+| **Shadowrocket** | [WeChat-Remove-Ads.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/wechat/shadowrocket/WeChat-Remove-Ads.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fwechat%2Fshadowrocket%2FWeChat-Remove-Ads.module) |
 
 > 每日通过 GitHub Actions 自动同步上游规则与脚本。
 
@@ -79,11 +79,11 @@
 
 | 客户端 | 原始链接 | 一键安装 |
 | --- | --- | --- |
-| **Surge** | [IPPure.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/IPPure.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fippure%2FIPPure.sgmodule) |
-| **Egern** | [IPPure.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/IPPure.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=IPPure%20%E7%BA%AF%E5%87%80%E5%BA%A6%E6%A3%80%E6%B5%8B&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fippure%2FIPPure.sgmodule) |
-| **Loon** | [IPPure.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/ippure/IPPure.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Fippure%2FIPPure.plugin) |
-| **Stash** | [IPPure.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ippure/IPPure.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ippure/IPPure.stoverride) |
-| **Shadowrocket** | [IPPure.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/ippure/IPPure.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Fippure%2FIPPure.module) |
+| **Surge** | [IPPure.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ippure/surge/IPPure.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fippure%2Fsurge%2FIPPure.sgmodule) |
+| **Egern** | [IPPure.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ippure/surge/IPPure.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=IPPure%20%E7%BA%AF%E5%87%80%E5%BA%A6%E6%A3%80%E6%B5%8B&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fippure%2Fsurge%2FIPPure.sgmodule) |
+| **Loon** | [IPPure.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ippure/loon/IPPure.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fippure%2Floon%2FIPPure.plugin) |
+| **Stash** | [IPPure.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ippure/stash/IPPure.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ippure/stash/IPPure.stoverride) |
+| **Shadowrocket** | [IPPure.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ippure/shadowrocket/IPPure.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fippure%2Fshadowrocket%2FIPPure.module) |
 
 ### 展示内容
 
@@ -113,11 +113,11 @@
 
 | 客户端 | 原始链接 | 一键安装 |
 | --- | --- | --- |
-| **Surge** | [iReloc-Anti-Snapback.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ireloc/iReloc-Anti-Snapback.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fireloc%2FiReloc-Anti-Snapback.sgmodule) |
-| **Egern** | [iReloc-Anti-Snapback.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ireloc/iReloc-Anti-Snapback.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=iReloc%20Anti-Snapback&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fireloc%2FiReloc-Anti-Snapback.sgmodule) |
-| **Loon** | [iReloc-Anti-Snapback.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/ireloc/iReloc-Anti-Snapback.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Fireloc%2FiReloc-Anti-Snapback.plugin) |
-| **Stash** | [iReloc-Anti-Snapback.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ireloc/iReloc-Anti-Snapback.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/ireloc/iReloc-Anti-Snapback.stoverride) |
-| **Shadowrocket** | [iReloc-Anti-Snapback.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/ireloc/iReloc-Anti-Snapback.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Fireloc%2FiReloc-Anti-Snapback.module) |
+| **Surge** | [iReloc-Anti-Snapback.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ireloc/surge/iReloc-Anti-Snapback.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fireloc%2Fsurge%2FiReloc-Anti-Snapback.sgmodule) |
+| **Egern** | [iReloc-Anti-Snapback.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ireloc/surge/iReloc-Anti-Snapback.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=iReloc%20Anti-Snapback&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fireloc%2Fsurge%2FiReloc-Anti-Snapback.sgmodule) |
+| **Loon** | [iReloc-Anti-Snapback.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ireloc/loon/iReloc-Anti-Snapback.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fireloc%2Floon%2FiReloc-Anti-Snapback.plugin) |
+| **Stash** | [iReloc-Anti-Snapback.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ireloc/stash/iReloc-Anti-Snapback.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ireloc/stash/iReloc-Anti-Snapback.stoverride) |
+| **Shadowrocket** | [iReloc-Anti-Snapback.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ireloc/shadowrocket/iReloc-Anti-Snapback.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fireloc%2Fshadowrocket%2FiReloc-Anti-Snapback.module) |
 
 ### 规则
 
@@ -137,11 +137,11 @@
 
 | 客户端 | 原始链接 | 一键安装 |
 | --- | --- | --- |
-| **Surge** | [Telegram302.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/Telegram302.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Ftelegram%2FTelegram302.sgmodule) |
-| **Egern** | [Telegram302.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/Telegram302.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=Telegram302&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Ftelegram%2FTelegram302.sgmodule) |
-| **Loon** | [Telegram302.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/telegram/Telegram302.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Ftelegram%2FTelegram302.plugin) |
-| **Stash** | [Telegram302.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/telegram/Telegram302.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/telegram/Telegram302.stoverride) |
-| **Shadowrocket** | [Telegram302.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/telegram/Telegram302.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Ftelegram%2FTelegram302.module) |
+| **Surge** | [Telegram302.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/telegram/surge/Telegram302.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Ftelegram%2Fsurge%2FTelegram302.sgmodule) |
+| **Egern** | [Telegram302.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/telegram/surge/Telegram302.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=Telegram302&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Ftelegram%2Fsurge%2FTelegram302.sgmodule) |
+| **Loon** | [Telegram302.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/telegram/loon/Telegram302.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Ftelegram%2Floon%2FTelegram302.plugin) |
+| **Stash** | [Telegram302.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/telegram/stash/Telegram302.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/telegram/stash/Telegram302.stoverride) |
+| **Shadowrocket** | [Telegram302.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/telegram/shadowrocket/Telegram302.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Ftelegram%2Fshadowrocket%2FTelegram302.module) |
 
 ### 参数
 
@@ -170,11 +170,11 @@
 
 | 客户端 | 原始链接 | 一键安装 |
 | --- | --- | --- |
-| **Surge** | [google307.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/google/google307.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fgoogle%2Fgoogle307.sgmodule) |
-| **Egern** | [google307.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/google/google307.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=%E8%B0%B7%E6%AD%8C%E4%B8%AD%E5%9B%BD%E9%87%8D%E5%AE%9A%E5%90%91&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fsurge%2Fgoogle%2Fgoogle307.sgmodule) |
-| **Loon** | [google307.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/loon/google/google307.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Floon%2Fgoogle%2Fgoogle307.plugin) |
-| **Stash** | [google307.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/google/google307.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/stash/google/google307.stoverride) |
-| **Shadowrocket** | [google307.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/shadowrocket/google/google307.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fshadowrocket%2Fgoogle%2Fgoogle307.module) |
+| **Surge** | [google307.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/google/surge/google307.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=surge&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fgoogle%2Fsurge%2Fgoogle307.sgmodule) |
+| **Egern** | [google307.sgmodule](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/google/surge/google307.sgmodule) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=egern&name=%E8%B0%B7%E6%AD%8C%E4%B8%AD%E5%9B%BD%E9%87%8D%E5%AE%9A%E5%90%91&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fgoogle%2Fsurge%2Fgoogle307.sgmodule) |
+| **Loon** | [google307.plugin](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/google/loon/google307.plugin) | [一键安装](https://www.nsloon.com/openloon/import?plugin=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fgoogle%2Floon%2Fgoogle307.plugin) |
+| **Stash** | [google307.stoverride](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/google/stash/google307.stoverride) | [一键安装](https://link.stash.ws/install-override/raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/google/stash/google307.stoverride) |
+| **Shadowrocket** | [google307.module](https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/google/shadowrocket/google307.module) | [一键安装](https://oriong-hub.github.io/Script-Lib/install.html?client=shadowrocket&url=https%3A%2F%2Fraw.githubusercontent.com%2FOrionG-hub%2FScript-Lib%2Frefs%2Fheads%2Fmaster%2Fmodule%2Fgoogle%2Fshadowrocket%2Fgoogle307.module) |
 
 ### MITM 主机名
 
