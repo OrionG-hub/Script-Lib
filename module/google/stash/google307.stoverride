@@ -1,0 +1,14 @@
+name: "谷歌中国重定向"
+desc: "将 g.cn / google.cn 重定向至 www.google.com（保留路径与参数）。"
+author: "Orion"
+category: "重定向"
+
+http:
+  mitm:
+    - "g.cn"
+    - "www.g.cn"
+    - "google.cn"
+    - "www.google.cn"
+  url-rewrite:
+    - >-
+      ^https?://(?:www\.)?(?:g|google)\.cn(?::(?:80|443))?(?=[/?#]|$) https://www.google.com 307

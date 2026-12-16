@@ -1,0 +1,14 @@
+#!name = IPPure 纯净度检测
+#!desc = 检测当前出口节点、IP 纯净度、归属地、ASN、住宅/原生属性及风险评分。
+#!author = Orion
+#!homepage = https://ippure.com
+#!tag = 网络检测
+#!system = iOS,iPadOS,macOS
+
+[Argument]
+TITLE = input, "IPPure", tag = 标题名称, desc = 自定义显示标题
+TIMEOUT = input, "8", tag = 超时秒数, desc = 请求超时秒数（默认 8）
+SHOW_TIMEZONE = switch, false, tag = 显示时区, desc = 是否显示 IP 所在时区
+
+[Script]
+generic script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/ippure/surge/js/ippure.js?v=23d4ca5f, timeout=15, tag=IPPure 纯净度检测, img-url=checkmark.shield.fill.system, argument=[{TITLE},{TIMEOUT},{SHOW_TIMEZONE}]

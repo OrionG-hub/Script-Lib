@@ -1,0 +1,11 @@
+#!name = 谷歌中国重定向
+#!desc = 将 g.cn / google.cn 重定向至 www.google.com（保留路径与参数）。
+#!author = Orion
+#!tag = 重定向
+#!system = iOS,iPadOS,macOS
+
+[Rewrite]
+^https?://(?:www\.)?(?:g|google)\.cn(?::(?:80|443))?(?=[/?#]|$) https://www.google.com 307
+
+[MITM]
+hostname = g.cn, www.g.cn, google.cn, www.google.cn
