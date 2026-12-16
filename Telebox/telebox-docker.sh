@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+set -uo pipefail
+
 # TeleBox Docker Compose 一键安装脚本
 # Author: Orion
 # Version: 2.3.0
@@ -10,6 +12,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 readonly TELEBOX_RUNTIME_IMAGE="telebox-runtime:node20-v1"
+readonly TELEBOX_REPO="https://github.com/TeleBoxDev/TeleBox.git"
 
 ensure_runtime_image() {
     if [[ "${TELEBOX_REBUILD_IMAGE:-0}" != "1" ]] && docker image inspect "$TELEBOX_RUNTIME_IMAGE" >/dev/null 2>&1; then
@@ -66,33 +69,46 @@ validate_container_name() {
     return 0
 }
 
+resolve_compose_dir() {
+    local name=$1
+    if [[ -f "/root/Docker_Telebox/$name/docker-compose.yml" ]]; then
+        printf '%s' "/root/Docker_Telebox/$name"
+    elif [[ -f "/tmp/telebox-compose-$name/docker-compose.yml" ]]; then
+        printf '%s' "/tmp/telebox-compose-$name"
+    else
+        printf '%s' "/root/Docker_Telebox/$name"
+    fi
+}
+
 list_telebox_containers() {
     echo
     echo "=========================================="
     echo "  当前系统中的 TeleBox 容器"
     echo "=========================================="
 
-    # 查找所有容器（包括停止的）
-    local containers container status status_cn
-    if ! containers=$(docker ps -a --format $'{{.Names}}\t{{.State}}' 2>/dev/null); then
+    # 仅列出 TeleBox 运行镜像或受管数据目录对应的容器
+    local containers container status status_cn image matched=0
+    if ! containers=$(docker ps -a --format $'{{.Names}}\t{{.State}}\t{{.Image}}' 2>/dev/null); then
         echo "无法读取 Docker 容器状态"
         return 1
     fi
 
-    if [ -z "$containers" ]; then
-        echo "未找到任何容器"
-    else
-        echo
-        echo "容器名称          状态"
-        echo "----------------------------------------"
-        while IFS=$'\t' read -r container status; do
-            case $status in
-                running)
-                    status_cn="运行中"
-                    ;;
-                exited)
-                    status_cn="已停止"
-                    ;;
+    echo
+    echo "容器名称          状态"
+    echo "----------------------------------------"
+    while IFS=$'\t' read -r container status image; do
+        [[ -n "$container" ]] || continue
+        if [[ "$image" != "$TELEBOX_RUNTIME_IMAGE" && ! -d "/root/Docker_Telebox/$container" ]]; then
+            continue
+        fi
+        matched=1
+        case $status in
+            running)
+                status_cn="运行中"
+                ;;
+            exited)
+                status_cn="已停止"
+                ;;
                 paused)
                     status_cn="已暂停"
                     ;;
@@ -104,7 +120,9 @@ list_telebox_containers() {
                     ;;
             esac
             printf "%-16s  %s\n" "$container" "$status_cn"
-        done <<< "$containers"
+    done <<< "$containers"
+    if ((matched == 0)); then
+        echo "未找到任何 TeleBox 容器"
     fi
     echo "=========================================="
     echo
@@ -248,34 +266,22 @@ build_compose_env() {
 
     echo "容器名称: $container_name"
 
-    # 创建宿主机数据目录
+    # 创建宿主机数据目录并持久化 Compose 配置
     data_dir="/root/Docker_Telebox/$container_name"
     mkdir -p "$data_dir"
+    temp_dir="$data_dir"
 
-    # 创建临时目录存储 compose 文件
-    temp_dir="/tmp/telebox-compose-$container_name"
-    mkdir -p "$temp_dir"
-
-    # 创建 .env 文件
-    cat > "$temp_dir/.env" << EOF
-CONTAINER_NAME=$container_name
-API_ID=$api_id
-API_HASH=$api_hash
-EOF
-
-    # 创建 docker-compose.yml 文件
     cat > "$temp_dir/docker-compose.yml" << EOF
-version: '3.8'
-
 services:
   telebox:
     image: $TELEBOX_RUNTIME_IMAGE
-    container_name: \${CONTAINER_NAME:-telebox}
+    container_name: $container_name
     restart: unless-stopped
     volumes:
-      - "/root/Docker_Telebox/\${CONTAINER_NAME:-telebox}:/root"
+      - "$data_dir:/root"
     command: ["pm2-runtime", "/root/telebox/ecosystem.config.js"]
 EOF
+    chmod 600 "$temp_dir/docker-compose.yml"
 
     echo "数据目录: $data_dir"
     echo "Compose 文件目录: $temp_dir"
@@ -284,7 +290,7 @@ EOF
     # 停止并删除现有容器（如果存在）
     if docker ps -a --format "{{.Names}}" | grep -q "^$container_name$"; then
         echo "检测到同名容器，正在停止并删除 . . ."
-        docker_compose_wrapper -f "$temp_dir/docker-compose.yml" down --remove-orphans > /dev/null 2>&1
+        docker_compose_wrapper -f "$temp_dir/docker-compose.yml" down --remove-orphans > /dev/null 2>&1 || true
     fi
 }
 
@@ -299,21 +305,37 @@ start_compose_interactive() {
     echo
     sleep 3
 
-    # 获取当前 compose 文件目录
-    temp_dir="/tmp/telebox-compose-$container_name"
+    temp_dir="$(resolve_compose_dir "$container_name")"
 
-    # 第一步：交互式安装
+    # 第一步：直接拉取官方 TeleBox 仓库完成依赖安装与交互登录
     docker_compose_wrapper -f "$temp_dir/docker-compose.yml" run --rm --name "$container_name" telebox bash -lc "set -e; \
-        curl -fsSL https://github.com/EAlyce/conf/raw/refs/heads/main/Linux/installTeleBox.sh -o /root/installTeleBox.sh; \
-        chmod +x /root/installTeleBox.sh; \
-        /root/installTeleBox.sh; \
-        test -f /root/telebox/ecosystem.config.js; \
-        echo ''; \
-        echo '安装完成，正在保存 PM2 配置...'; \
-        pm2 ls; \
+        if [ -d /root/telebox/.git ]; then \
+            cd /root/telebox && git pull --ff-only || true; \
+        else \
+            git clone --depth 1 '$TELEBOX_REPO' /root/telebox; \
+            cd /root/telebox; \
+        fi; \
+        npm install --prefer-offline --no-audit; \
+        echo '>>> 登录成功并看到 You should now be connected. 后按 Ctrl+C 继续 <<<'; \
+        npm start || true; \
+        cat > /root/telebox/ecosystem.config.js <<'EOC'
+module.exports = {
+  apps: [{
+    name: 'telebox',
+    script: 'npm',
+    args: 'start',
+    cwd: '/root/telebox',
+    autorestart: true,
+    max_restarts: 10,
+    min_uptime: '10s',
+    restart_delay: 4000,
+    env: { NODE_ENV: 'production' }
+  }]
+};
+EOC
+        pm2 start /root/telebox/ecosystem.config.js; \
         pm2 save; \
-        echo ''; \
-        echo '按 Ctrl+C 继续下一步...'"
+        pm2 kill"
 }
 
 start_compose_daemon() {
@@ -323,8 +345,7 @@ start_compose_daemon() {
     echo "=========================================="
     echo
 
-    # 获取当前 compose 文件目录
-    temp_dir="/tmp/telebox-compose-$container_name"
+    temp_dir="$(resolve_compose_dir "$container_name")"
 
     # 启动服务
     echo "正在以后台模式启动 TeleBox . . ."
@@ -352,7 +373,6 @@ start_compose_daemon() {
 }
 
 start_installation() {
-    get_telegram_config  # 先获取配置
     welcome
     docker_check
     access_check
@@ -383,8 +403,8 @@ cleanup() {
 
     echo "开始卸载 TeleBox . . ."
 
-    # 尝试查找 compose 目录
-    temp_dir="/tmp/telebox-compose-$container_name"
+    # 查找 compose 目录
+    temp_dir="$(resolve_compose_dir "$container_name")"
 
     if [ -f "$temp_dir/docker-compose.yml" ]; then
         # 使用 docker-compose 停止并删除容器
@@ -446,7 +466,7 @@ stop_telebox() {
     done
 
     # 查找 compose 目录
-    temp_dir="/tmp/telebox-compose-$container_name"
+    temp_dir="$(resolve_compose_dir "$container_name")"
     if [ ! -f "$temp_dir/docker-compose.yml" ]; then
         # 如果没有找到 compose 文件，尝试使用 docker 命令
         if docker inspect "$container_name" &>/dev/null; then
@@ -490,7 +510,7 @@ start_telebox() {
     done
 
     # 查找 compose 目录
-    temp_dir="/tmp/telebox-compose-$container_name"
+    temp_dir="$(resolve_compose_dir "$container_name")"
     if [ ! -f "$temp_dir/docker-compose.yml" ]; then
         echo "错误：找不到 Compose 配置文件，无法启动服务"
         exit 1
@@ -529,7 +549,7 @@ restart_telebox() {
     done
 
     # 查找 compose 目录
-    temp_dir="/tmp/telebox-compose-$container_name"
+    temp_dir="$(resolve_compose_dir "$container_name")"
     if [ ! -f "$temp_dir/docker-compose.yml" ]; then
         echo "错误：找不到 Compose 配置文件，无法重启服务"
         exit 1
@@ -623,7 +643,7 @@ view_logs() {
     done
 
     # 查找 compose 目录
-    temp_dir="/tmp/telebox-compose-$container_name"
+    temp_dir="$(resolve_compose_dir "$container_name")"
     if [ ! -f "$temp_dir/docker-compose.yml" ]; then
         # 如果没有 compose 文件，尝试使用 docker 命令
         if docker inspect "$container_name" &>/dev/null; then
@@ -664,7 +684,7 @@ enter_container() {
     done
 
     # 查找 compose 目录
-    temp_dir="/tmp/telebox-compose-$container_name"
+    temp_dir="$(resolve_compose_dir "$container_name")"
     if [ ! -f "$temp_dir/docker-compose.yml" ]; then
         # 如果没有 compose 文件，尝试使用 docker 命令
         if docker inspect "$container_name" &>/dev/null; then
@@ -900,6 +920,7 @@ restore_telebox() {
 }
 
 show_menu() {
+  while true; do
     echo
     echo "=========================================="
     echo "  TeleBox Docker Compose 一键管理脚本"
@@ -961,16 +982,14 @@ show_menu() {
             ;;
         0)
             echo "感谢使用，再见！"
-            # 清理临时文件
-            find /tmp -name "telebox-compose-*" -type d -exec rm -rf {} + 2>/dev/null
             exit 0
             ;;
         *)
             echo "输入错误，请重新选择"
             sleep 2
-            show_menu
             ;;
     esac
+  done
 }
 
 # 主程序入口

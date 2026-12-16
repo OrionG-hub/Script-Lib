@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: sync-amap-feed-module
+  group: auto-sync-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -47,4 +47,5 @@ jobs:
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m '🔧 chore(module): 同步高德去广告多端模块上游规则与脚本' \
             -m '* 自动同步上游重写规则与脚本，并生成 Surge / Loon / Stash / Shadowrocket 模块'
+          git pull --rebase origin "${GITHUB_REF_NAME:-master}"
           git push

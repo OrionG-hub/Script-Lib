@@ -24,6 +24,10 @@ export HOMEBREW_NO_INSTALL_CLEANUP=1
 # brewup 本身就是明确的批量升级操作；关闭 Homebrew 的 Ask 模式，
 # 等价于对“Do you want to proceed with the upgrade?”自动回答 y。
 export HOMEBREW_NO_ASK=1
+# brew cleanup 默认即包含 autoremove，避免外层环境变量跳过清理。
+unset HOMEBREW_NO_AUTOREMOVE
+
+OS_NAME="$(uname -s 2>/dev/null || true)"
 
 hex_channel_to_16bit() {
     local hex="$1" value maximum bits
@@ -70,50 +74,15 @@ lowercase() {
 }
 
 detect_apple_appearance_theme() {
-    local appearance="" product_name=""
+    local appearance=""
 
-    [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]] || return 1
+    [[ "$OS_NAME" == "Darwin" ]] || return 1
     command -v defaults >/dev/null 2>&1 || return 1
 
-    product_name="$(sw_vers -productName 2>/dev/null || true)"
     appearance="$(defaults read -g AppleInterfaceStyle 2>/dev/null || true)"
-    if [[ -z "$appearance" && \
-        ("$product_name" == *"iPhone"* || "$product_name" == *"iOS"* || "$product_name" == *"iPad"*) ]]; then
-        appearance="$(defaults read /var/mobile/Library/Preferences/.GlobalPreferences AppleInterfaceStyle 2>/dev/null || true)"
-    fi
     case "$appearance" in
         Dark|dark) printf 'dark' ;;
-        Light|light) printf 'light' ;;
-        '')
-            # macOS 中该键不存在代表浅色；iOS/iPadOS 无权读取时交给终端检测。
-            if [[ "$product_name" == *"iPhone"* || "$product_name" == *"iOS"* || "$product_name" == *"iPad"* ]]; then
-                return 1
-            fi
-            printf 'light'
-            ;;
-        *) return 1 ;;
-    esac
-}
-
-detect_windows_appearance_theme() {
-    local powershell="" appearance=""
-
-    if command -v powershell.exe >/dev/null 2>&1; then
-        powershell="powershell.exe"
-    elif command -v powershell >/dev/null 2>&1; then
-        powershell="powershell"
-    fi
-    [[ -n "$powershell" ]] || return 1
-
-    # shellcheck disable=SC2016 # The single-quoted variables belong to PowerShell.
-    appearance="$($powershell -NoLogo -NoProfile -NonInteractive -Command \
-        '$theme = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -ErrorAction SilentlyContinue; if ($null -ne $theme.SystemUsesLightTheme) { [Console]::Write($theme.SystemUsesLightTheme) } elseif ($null -ne $theme.AppsUseLightTheme) { [Console]::Write($theme.AppsUseLightTheme) }' \
-        2>/dev/null || true)"
-    appearance="${appearance//$'\r'/}"
-    appearance="${appearance//[[:space:]]/}"
-    case "$appearance" in
-        0) printf 'dark' ;;
-        1) printf 'light' ;;
+        Light|light|'') printf 'light' ;;
         *) return 1 ;;
     esac
 }
@@ -219,41 +188,12 @@ detect_linux_appearance_theme() {
     return 1
 }
 
-detect_android_appearance_theme() {
-    local night_mode="" night_mode_lower=""
-
-    command -v cmd >/dev/null 2>&1 || return 1
-    night_mode="$(cmd uimode night 2>/dev/null || true)"
-    night_mode_lower="$(lowercase "$night_mode")"
-    case "$night_mode_lower" in
-        *'night mode: yes'*) printf 'dark' ;;
-        *'night mode: no'*) printf 'light' ;;
-        *) return 1 ;;
-    esac
-}
-
 detect_system_appearance_theme() {
-    local kernel
-
-    kernel="$(uname -s 2>/dev/null || true)"
-    case "$kernel" in
+    case "$OS_NAME" in
         Darwin)
             detect_apple_appearance_theme
             ;;
         Linux)
-            if [[ -n "${WSL_DISTRO_NAME:-}" || "$(uname -r 2>/dev/null || true)" == *[Mm]icrosoft* ]]; then
-                detect_windows_appearance_theme && return
-            fi
-            if [[ -n "${ANDROID_ROOT:-}" || -n "${TERMUX_VERSION:-}" ]]; then
-                detect_android_appearance_theme && return
-            fi
-            detect_linux_appearance_theme
-            ;;
-        MINGW*|MSYS*|CYGWIN*)
-            detect_windows_appearance_theme
-            ;;
-        FreeBSD|OpenBSD|NetBSD|DragonFly|SunOS)
-            # BSD/Unix 桌面也可能提供 freedesktop、GTK、KDE 或 XFCE 接口。
             detect_linux_appearance_theme
             ;;
         *)
@@ -275,17 +215,7 @@ detect_color_theme() {
         *) requested=auto ;;
     esac
 
-    # 本地运行优先跟随操作系统外观。SSH 中远端系统状态不代表客户端
-    # （例如 iOS/Android 上的 Termius），因此直接交给后面的终端背景检测。
-    if [[ -z "${SSH_TTY:-}" && -z "${SSH_CONNECTION:-}" && -z "${SSH_CLIENT:-}" ]]; then
-        system_theme="$(detect_system_appearance_theme || true)"
-        if [[ "$system_theme" == "dark" || "$system_theme" == "light" ]]; then
-            printf '%s' "$system_theme"
-            return
-        fi
-    fi
-
-    # 系统状态读取失败时，再查询终端自身提供的背景信息。
+    # 优先检测终端自身背景色，避免浅色系统外观下深色终端配色对比度过低。
     # COLORFGBG 的最后一项是背景色索引，常见终端会主动提供。
     if [[ -n "${COLORFGBG:-}" ]]; then
         background_index="${COLORFGBG##*[;:]}"
@@ -299,8 +229,9 @@ detect_color_theme() {
         fi
     fi
 
-    # Apple Terminal 不设置 COLORFGBG，但能返回当前标签页的实际背景色。
-    if [[ "${TERM_PROGRAM:-}" == "Apple_Terminal" ]] && command -v osascript >/dev/null 2>&1; then
+    # Apple Terminal 不设置 COLORFGBG，但本地会话能返回当前标签页的实际背景色。
+    if [[ -z "${SSH_TTY:-}" && -z "${SSH_CONNECTION:-}" && -z "${SSH_CLIENT:-}" && \
+        "${TERM_PROGRAM:-}" == "Apple_Terminal" ]] && command -v osascript >/dev/null 2>&1; then
         rgb="$(osascript -e 'tell application "Terminal" to get background color of current settings of selected tab of front window' 2>/dev/null || true)"
         rgb="${rgb//, / }"
         read -r red green blue <<< "$rgb"
@@ -329,62 +260,74 @@ detect_color_theme() {
         return
     fi
 
+    # 终端未上报背景色时，本地会话回退跟随操作系统外观。
+    if [[ -z "${SSH_TTY:-}" && -z "${SSH_CONNECTION:-}" && -z "${SSH_CLIENT:-}" ]]; then
+        system_theme="$(detect_system_appearance_theme || true)"
+        if [[ "$system_theme" == "dark" || "$system_theme" == "light" ]]; then
+            printf '%s' "$system_theme"
+            return
+        fi
+    fi
+
     # 所有自动检测均不可用时默认深色，也可用 HB_COLOR_THEME 手动覆盖。
     printf 'dark'
 }
 
 COLOR_THEME="none"
-if [[ -t 1 ]]; then
-    COLOR_COUNT="$(tput colors 2>/dev/null || true)"
-    [[ "$COLOR_COUNT" =~ ^[0-9]+$ ]] || COLOR_COUNT=8
-    COLOR_THEME="$(detect_color_theme)"
-    if ((COLOR_COUNT >= 256)) && [[ "$COLOR_THEME" == "light" ]]; then
-        # 浅色背景使用更深的色阶，尤其避免亮黄、亮青在白底上失去对比。
-        RED='\033[38;5;124m'
-        GREEN='\033[38;5;28m'
-        YELLOW='\033[38;5;130m'
-        BLUE='\033[38;5;25m'
-        MAGENTA='\033[38;5;90m'
-        CYAN='\033[38;5;30m'
-    elif ((COLOR_COUNT >= 256)); then
-        # 深色背景使用偏亮的色阶，保持正文和状态信息清晰。
-        RED='\033[38;5;203m'
-        GREEN='\033[38;5;114m'
-        YELLOW='\033[38;5;221m'
-        BLUE='\033[38;5;75m'
-        MAGENTA='\033[38;5;177m'
-        CYAN='\033[38;5;80m'
-    elif [[ "$COLOR_THEME" == "light" ]]; then
-        RED='\033[31m'
-        GREEN='\033[32m'
-        YELLOW='\033[33m'
-        BLUE='\033[34m'
-        MAGENTA='\033[35m'
-        CYAN='\033[36m'
-    else
-        RED='\033[91m'
-        GREEN='\033[92m'
-        YELLOW='\033[93m'
-        BLUE='\033[94m'
-        MAGENTA='\033[95m'
-        CYAN='\033[96m'
+COLOR_COUNT=0
+RED=''
+GREEN=''
+YELLOW=''
+BLUE=''
+MAGENTA=''
+CYAN=''
+BOLD=''
+NC=''
+
+init_colors() {
+    if [[ -t 1 ]]; then
+        COLOR_COUNT="$(tput colors 2>/dev/null || true)"
+        [[ "$COLOR_COUNT" =~ ^[0-9]+$ ]] || COLOR_COUNT=8
+        COLOR_THEME="$(detect_color_theme)"
+        if ((COLOR_COUNT >= 256)) && [[ "$COLOR_THEME" == "light" ]]; then
+            # 浅色背景使用更深的色阶，尤其避免亮黄、亮青在白底上失去对比。
+            RED='\033[38;5;124m'
+            GREEN='\033[38;5;28m'
+            YELLOW='\033[38;5;130m'
+            BLUE='\033[38;5;25m'
+            MAGENTA='\033[38;5;90m'
+            CYAN='\033[38;5;30m'
+        elif ((COLOR_COUNT >= 256)); then
+            # 深色背景使用偏亮的色阶，保持正文和状态信息清晰。
+            RED='\033[38;5;203m'
+            GREEN='\033[38;5;114m'
+            YELLOW='\033[38;5;221m'
+            BLUE='\033[38;5;75m'
+            MAGENTA='\033[38;5;177m'
+            CYAN='\033[38;5;80m'
+        elif [[ "$COLOR_THEME" == "light" ]]; then
+            RED='\033[31m'
+            GREEN='\033[32m'
+            YELLOW='\033[33m'
+            BLUE='\033[34m'
+            MAGENTA='\033[35m'
+            CYAN='\033[36m'
+        else
+            RED='\033[91m'
+            GREEN='\033[92m'
+            YELLOW='\033[93m'
+            BLUE='\033[94m'
+            MAGENTA='\033[95m'
+            CYAN='\033[96m'
+        fi
+        BOLD='\033[1m'
+        NC='\033[0m'
+        export HOMEBREW_COLOR=1
     fi
-    BOLD='\033[1m'
-    NC='\033[0m'
-    export HOMEBREW_COLOR=1
-else
-    COLOR_COUNT=0
-    RED=''
-    GREEN=''
-    YELLOW=''
-    BLUE=''
-    MAGENTA=''
-    CYAN=''
-    BOLD=''
-    NC=''
-fi
+}
 
 TERMINAL_WIDTH=""
+SEPARATOR_LINE=""
 ACTIVE_LOG_FILE=""
 LOCK_ACQUIRED=0
 LOCK_DIR="${HB_LOCK_DIR:-${TMPDIR:-/tmp}/brewup-$(id -u).lock}"
@@ -441,15 +384,12 @@ resolve_terminal_width() {
         exit 2
     fi
     export COLUMNS="$TERMINAL_WIDTH"
+    printf -v SEPARATOR_LINE '%*s' "$TERMINAL_WIDTH" ''
+    SEPARATOR_LINE="${SEPARATOR_LINE// /=}"
 }
 
 separator() {
-    local i
-    printf '%b' "$BLUE"
-    for ((i = 0; i < TERMINAL_WIDTH; i++)); do
-        printf '='
-    done
-    printf '%b\n' "$NC"
+    printf '%b%s%b\n' "$BLUE" "$SEPARATOR_LINE" "$NC"
 }
 
 print_header() {
@@ -577,7 +517,7 @@ colorize_brew_output() {
 }
 
 can_stream_colorize_tty_output() {
-    [[ -t 1 && "$(uname -s 2>/dev/null || true)" == "Darwin" && \
+    [[ -t 1 && "$OS_NAME" == "Darwin" && \
         -x /usr/bin/script && -x /usr/bin/perl ]]
 }
 
@@ -598,7 +538,6 @@ colorize_brew_tty_stream() {
         /usr/bin/perl -e '
 use strict;
 use warnings;
-use utf8;
 
 $| = 1;
 my $line_ending = "\r\n";
@@ -885,6 +824,12 @@ acquire_lock() {
 
     if [[ -r "$LOCK_DIR/pid" ]]; then
         IFS= read -r existing_pid < "$LOCK_DIR/pid" || true
+    else
+        # 另一个实例可能刚完成 mkdir 尚未写入 pid 文件，短暂等待后复查。
+        sleep 0.1
+        if [[ -r "$LOCK_DIR/pid" ]]; then
+            IFS= read -r existing_pid < "$LOCK_DIR/pid" || true
+        fi
     fi
     if [[ "$existing_pid" =~ ^[0-9]+$ ]] && kill -0 "$existing_pid" 2>/dev/null; then
         print_error "another brewup process is already running (PID ${existing_pid})."
@@ -942,7 +887,7 @@ run_brew_with_retries() {
     local pipeline_status=()
     attempts="$(retry_attempts)"
     delay="$(retry_delay_seconds)"
-    ACTIVE_LOG_FILE="$(mktemp "${TMPDIR:-/tmp}/brewup-retry.XXXXXX.log")"
+    ACTIVE_LOG_FILE="$(mktemp "${TMPDIR:-/tmp}/brewup-retry.XXXXXX")"
 
     for ((attempt = 1; attempt <= attempts; attempt++)); do
         if ((attempt > 1)); then
@@ -1083,7 +1028,8 @@ run_formula_upgrade() {
 
     if ! remaining_formulae="$(get_outdated_formulae)"; then
         print_warning "unable to verify Formulae after individual retries."
-        FAILED_FORMULAE=("${failed_formulae[@]}")
+        FAILED_FORMULAE=()
+        ((${#failed_formulae[@]} == 0)) || FAILED_FORMULAE=("${failed_formulae[@]}")
         return 1
     fi
     if [[ -z "$remaining_formulae" ]]; then
@@ -1159,7 +1105,8 @@ run_cask_upgrade() {
 
     if ! remaining_casks="$(get_outdated_casks)"; then
         print_warning "unable to verify Casks after individual retries."
-        FAILED_CASKS=("${failed_casks[@]}")
+        FAILED_CASKS=()
+        ((${#failed_casks[@]} == 0)) || FAILED_CASKS=("${failed_casks[@]}")
         return 1
     fi
     if [[ -z "$remaining_casks" ]]; then
@@ -1180,7 +1127,6 @@ run_cask_upgrade() {
 
 run_cleanup() {
     local status=0
-    run_brew_colored autoremove || status=$?
     run_brew_colored cleanup --prune=all || status=$?
     return "$status"
 }
@@ -1207,6 +1153,7 @@ print_summary() {
 }
 
 parse_args "$@"
+init_colors
 resolve_terminal_width
 
 command -v brew >/dev/null 2>&1 || { print_error "Homebrew is not installed or not in PATH."; exit 127; }
@@ -1252,7 +1199,7 @@ separator
 printf '\n'
 
 separator
-print_header "Step 4: Removing orphaned dependencies and cleaning caches (brew autoremove && brew cleanup --prune=all)"
+print_header "Step 4: Removing orphaned dependencies and cleaning caches (brew cleanup --prune=all)"
 if ! run_cleanup; then
     overall_status=1
     CLEANUP_FAILED=1

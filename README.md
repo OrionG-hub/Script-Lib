@@ -12,6 +12,7 @@
 │   └── tg-bot/
 ├── Homebrew/
 │   ├── README.md
+│   ├── brew-upgrade-manager-bootstrap.sh
 │   └── brew-upgrade-manager.sh
 ├── icons/
 │   └── Sakura-EmbyIcon/
@@ -47,8 +48,8 @@
 | `substore/rename.js` | Sub-Store 节点批量重命名脚本 | Sub-Store |
 | `icons/Sakura-EmbyIcon/` | Emby 透明图标库与索引（每日同步上游） | Emby / 代理客户端 |
 | `Homebrew/brew-upgrade-manager.sh` | 更新 Homebrew、执行 `brew doctor`、升级 Formulae 和 Casks、清理旧缓存 | macOS |
-| `Telebox/installTeleBox.sh` | TeleBox 一键全新安装脚本，清理旧 TeleBox 后使用 PM2 托管运行 | Debian / Ubuntu |
-| `Telebox/telebox.sh` | TeleBox 生产级部署脚本，包含依赖检查、部署、登录、PM2 守护和开机自启 | Debian / Ubuntu |
+| `Telebox/installTeleBox.sh` | TeleBox 多实例 PM2 管理脚本，支持安装/更新、账号切换、依赖重装、状态和日志 | Debian / Ubuntu |
+| `Telebox/telebox.sh` | TeleBox 单实例全新安装脚本，清理旧目录后使用 PM2 托管运行 | Debian / Ubuntu |
 | `Telebox/telebox-docker.sh` | TeleBox Docker Compose 菜单式管理脚本，支持安装、卸载、启停、重装、日志、备份、恢复 | Linux + Docker |
 | `Cloudflare/tg-bot/worker.js` | Telegram 双向客服 Bot 的 Cloudflare Worker 代码，使用 D1 存储配置、用户和消息状态 | Cloudflare Workers |
 | `Cloudflare/lskypro-bot/lskypro-telegram-worker.js` | Telegram 图片上传 Bot 的 Cloudflare Worker 代码，把图片上传到 Lsky Pro 并返回 Markdown 链接 | Cloudflare Workers |
@@ -82,8 +83,8 @@ chmod +x Homebrew/brew-upgrade-manager.sh
 
 注意：
 
-- 脚本会安装或使用 `buo/cask-upgrade`，并执行 `brew cu -yaq` 升级 GUI 应用。
-- 脚本内存在 `SUDO_PWD` 变量占位。不要把真实密码提交到公开仓库；更建议本地临时填写、运行后清空，或改造为运行时输入。
+- 脚本内不包含明文 sudo 密码；配合 `Homebrew/brew-upgrade-manager-bootstrap.sh` 使用时，首次输入将加密保存至 macOS Keychain。
+- Cask 升级使用 Homebrew 原生 `brew upgrade --cask --greedy`，无需额外第三方 tap。
 
 ### TeleBox 直接部署
 
@@ -157,6 +158,7 @@ Cloudflare/tg-bot/README.md
 | 变量名 | 说明 |
 | --- | --- |
 | `BOT_TOKEN` | Telegram Bot Token |
+| `TELEGRAM_WEBHOOK_SECRET` | Telegram Webhook secret token（必需，用于校验 Webhook 请求） |
 | `ADMIN_IDS` | 管理员 Telegram ID，多个 ID 用英文逗号分隔 |
 | `ADMIN_GROUP_ID` | 管理群组 ID，需要是开启话题的超级群组 |
 | `WORKER_URL` | Worker 完整访问地址，不带末尾斜杠 |
@@ -195,11 +197,14 @@ Cloudflare/lskypro-bot/README.md
 | `ALLOWED_TELEGRAM_USER_IDS` | 允许使用 Bot 的 Telegram user id，多个 ID 用英文逗号分隔 |
 | `LSKY_API_URL` | Lsky Pro 上传接口地址 |
 | `LSKY_TOKEN` | Lsky Pro API Token |
+| `SHLINK_API_URL` | Shlink 服务地址 |
+| `SHLINK_API_KEY` | Shlink API Key |
+| `SHORTEN_ALLOWED_HOSTS` | 允许生成短链的图床域名，默认 `img.orionc.me` |
 | `LSKY_PERMISSION` | Lsky Pro 图片权限，可选 |
 | `LSKY_STRATEGY_ID` | Lsky Pro 存储策略 ID，可选 |
-| `MAX_FILE_MB` | 单文件大小上限，默认 `500` |
-| `MAX_UPLOAD_QUEUE_IMAGES` | 单个相册最多排队图片数量，默认 `500` |
-| `ALBUM_WAIT_SECONDS` | 相册收集等待时间，默认 `5` |
+| `MAX_FILE_MB` | 单文件大小上限，默认 `25` |
+| `MAX_UPLOAD_QUEUE_IMAGES` | 单个相册最多排队图片数量，默认 `100` |
+| `ALBUM_WAIT_SECONDS` | 相册收集等待时间，默认 `2` |
 
 ## 安全提示
 
@@ -207,7 +212,7 @@ Cloudflare/lskypro-bot/README.md
 - 不要把 Bot Token、API Hash、管理员 ID、密码等敏感信息提交到公开仓库。
 - Docker 脚本需要 root 权限，并会创建或删除容器与 `/root/Docker_Telebox` 下的数据目录。
 - Cloudflare Worker 部署后，请通过 Telegram `setWebhook` 绑定自己的 Worker 地址。
-- Lsky Pro 上传 Bot 部署后，请先访问 `/init?secret=<TELEGRAM_WEBHOOK_SECRET>` 初始化 D1 表。
+- Lsky Pro 上传 Bot 会在首次处理消息时自动初始化 D1 表（也可通过 `POST /init` 携带 `X-Telegram-Bot-Api-Secret-Token` 请求头手动初始化）。
 
 ## 维护建议
 

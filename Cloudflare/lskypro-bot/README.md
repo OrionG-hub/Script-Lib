@@ -89,15 +89,7 @@ DB
 3. 在 Cloudflare 创建 Worker，并使用 [lskypro-telegram-worker.js](lskypro-telegram-worker.js) 作为 Worker 代码。
 4. 创建 D1 数据库，并绑定到 Worker，绑定名设置为 `DB`。
 5. 配置必需环境变量和需要的可选变量。
-6. 访问初始化接口创建 D1 表：
-
-```bash
-curl "https://<WORKER_HOST>/init?secret=<TELEGRAM_WEBHOOK_SECRET>"
-```
-
-返回 `DB initialized` 表示初始化完成。
-
-7. 设置 Telegram Webhook：
+6. 设置 Telegram Webhook：
 
 ```bash
 curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
@@ -105,7 +97,7 @@ curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
   -d "secret_token=<TELEGRAM_WEBHOOK_SECRET>"
 ```
 
-8. 访问 Worker 根路径，若返回 `Lsky Telegram Worker OK ...`，说明 Worker 基本可访问。
+7. 访问 Worker 根路径，若返回 `Lsky Telegram Worker OK`，说明 Worker 基本可访问；D1 数据表会在首次处理消息时自动初始化（也可通过 `POST /init` 携带 `X-Telegram-Bot-Api-Secret-Token` 请求头手动初始化）。
 
 ## 使用方式
 
@@ -125,7 +117,7 @@ curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
 | 路径 | 方法 | 用途 |
 | --- | --- | --- |
 | `/` | `GET` | 健康检查 |
-| `/init?secret=...` | `GET` | 初始化 D1 表 |
+| `/init` | `POST` | 校验 `X-Telegram-Bot-Api-Secret-Token` 后手动初始化 D1 表 |
 | `/webhook` | `POST` | Telegram Webhook 入口 |
 
 ## 注意事项

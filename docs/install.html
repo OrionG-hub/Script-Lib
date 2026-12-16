@@ -132,34 +132,48 @@
       const openBtn = document.getElementById("open-btn");
       const copyBtn = document.getElementById("copy-btn");
 
-      if (!CLIENT_NAMES[client] || !rawUrl.startsWith(ALLOWED_PREFIX)) {
+      let parsedUrl = null;
+      try {
+        const u = new URL(rawUrl);
+        if (
+          u.protocol === "https:" &&
+          u.hostname === "raw.githubusercontent.com" &&
+          !/(?:^|\/)\.\.(?:\/|$)/.test(rawUrl) &&
+          u.pathname.startsWith("/OrionG-hub/Script-Lib/")
+        ) {
+          parsedUrl = u;
+        }
+      } catch (_) {}
+
+      if (!CLIENT_NAMES[client] || !parsedUrl) {
         titleEl.textContent = "参数无效";
         titleEl.classList.add("error");
         descEl.textContent = "仅支持跳转到 Surge、Egern 或 Shadowrocket，且模块地址必须来自 OrionG-hub/Script-Lib。";
         return;
       }
 
-      const filename = rawUrl.split("/").pop() || "module";
+      const safeUrl = parsedUrl.href;
+      const filename = parsedUrl.pathname.split("/").pop() || "module";
       let schemeUrl = "";
       if (client === "surge") {
-        schemeUrl = "surge:///install-module?url=" + encodeURIComponent(rawUrl);
+        schemeUrl = "surge:///install-module?url=" + encodeURIComponent(safeUrl);
       } else if (client === "egern") {
-        schemeUrl = "egern:///modules/new?name=" + encodeURIComponent(name || filename) + "&url=" + encodeURIComponent(rawUrl);
+        schemeUrl = "egern:///modules/new?name=" + encodeURIComponent(name || filename) + "&url=" + encodeURIComponent(safeUrl);
       } else if (client === "shadowrocket") {
-        schemeUrl = "shadowrocket://install?module=" + encodeURIComponent(rawUrl);
+        schemeUrl = "shadowrocket://install?module=" + encodeURIComponent(safeUrl);
       }
 
       const clientLabel = CLIENT_NAMES[client];
       titleEl.textContent = "安装到 " + clientLabel;
       openBtn.textContent = "打开 " + clientLabel + " 安装";
       openBtn.href = schemeUrl;
-      urlBox.textContent = rawUrl;
+      urlBox.textContent = safeUrl;
       urlBox.hidden = false;
       actions.hidden = false;
 
       copyBtn.addEventListener("click", function () {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(rawUrl).then(function () {
+          navigator.clipboard.writeText(safeUrl).then(function () {
             copyBtn.textContent = "已复制原始链接";
           });
         }

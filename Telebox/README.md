@@ -93,10 +93,10 @@ sudo ./telebox-docker.sh
 /root/Docker_Telebox/<容器名称>
 ```
 
-默认临时 Compose 目录：
+Compose 配置文件与数据目录均保存在：
 
 ```text
-/tmp/telebox-compose-<容器名称>
+/root/Docker_Telebox/<容器名称>/docker-compose.yml
 ```
 
 ### 运行镜像与启动速度
@@ -188,10 +188,3 @@ sudo ./telebox-docker.sh
 pm2 startup
 pm2 save
 ```
-
-## 本次优化验证
-
-- 临时测试脚本 `/tmp/orion-optimizations.test.cjs` 共 18 项：17 项通过，真实 Docker 集成测试因未安装 Docker 跳过。
-- 包含依赖指纹、失败重试、强制重装、登录流程和状态查询测试；使用无远端依赖的临时项目实际执行离线 npm 安装，Docker/PM2 调用使用替身验证。
-- Shell 语法及 ShellCheck error 级检查通过；warning 级仍有原来的 `SC2155`，位于 `clear_login_config`，本次不改无关代码。
-- 当前未安装 Docker、PM2、kcov，未完成真实镜像构建、Linux/PM2 服务集成或 Shell 覆盖率统计；上线前仍需验证安装脚本、镜像和应用依赖在目标服务器的兼容性。

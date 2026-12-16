@@ -13,7 +13,7 @@ database_name = "tg-bot-db"
 database_id = "95abaa8c-9c8b-4912-ae1a-3cfa2827f583"
 
 [observability]
-enabled = false
+enabled = true
 head_sampling_rate = 1
 
 [observability.logs]
@@ -23,7 +23,7 @@ persist = true
 invocation_logs = true
 
 [observability.traces]
-enabled = false
+enabled = true
 persist = true
 head_sampling_rate = 1
 

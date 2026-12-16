@@ -1,13 +1,11 @@
 """Sync Amap ad-removal Surge module and JS from ddgksf2013 and LoonKissSurge."""
 
 import argparse
-import http.client
 from pathlib import Path
 import re
-import ssl
 import sys
-import time
-from urllib.parse import quote, urljoin, urlsplit
+
+from http_utils import fetch_many_text
 
 UPSTREAM_QX_URL = (
     "https://raw.githubusercontent.com/ddgksf2013/Rewrite/refs/heads/master/AdBlock/AmapAds.conf"
@@ -41,7 +39,6 @@ MAX_RETRIES = 3
 MAX_REDIRECTS = 5
 MAX_BYTES = 2 * 1024 * 1024
 USER_AGENT = "Orion-Script-Lib-Amap-Sync/1.0"
-REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 EXCLUDED_PATTERNS = (
     "amdc.m.taobao.com",
@@ -63,56 +60,6 @@ HEADER_TEMPLATE = """#!name=高德去广告
 #!category=去广告
 #!openUrl=https://apps.apple.com/app/id461703208
 """
-
-
-def fetch_text(url: str) -> str:
-    """Fetch UTF-8 text over HTTPS with retry and redirect support."""
-    last_err: Exception | None = None
-    ssl_ctx = ssl.create_default_context()
-
-    for attempt in range(MAX_RETRIES + 1):
-        try:
-            current = url
-            for _ in range(MAX_REDIRECTS + 1):
-                parsed = urlsplit(current)
-                if parsed.scheme != "https" or not parsed.hostname:
-                    raise ValueError(f"Only HTTPS URLs are supported: {current}")
-                target = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
-                if parsed.query:
-                    target = f"{target}?{parsed.query}"
-
-                conn = http.client.HTTPSConnection(
-                    parsed.hostname,
-                    parsed.port or 443,
-                    timeout=REQUEST_TIMEOUT,
-                    context=ssl_ctx,
-                )
-                try:
-                    conn.request("GET", target, headers={"User-Agent": USER_AGENT})
-                    resp = conn.getresponse()
-                    if resp.status in REDIRECT_STATUSES:
-                        location = resp.getheader("Location")
-                        resp.read()
-                        if not location:
-                            raise RuntimeError(f"HTTP {resp.status} redirect missing Location: {current}")
-                        current = urljoin(current, location)
-                        continue
-                    if resp.status != 200:
-                        resp.read()
-                        raise RuntimeError(f"HTTP {resp.status} fetching {current}")
-                    data = resp.read(MAX_BYTES + 1)
-                    if len(data) > MAX_BYTES:
-                        raise RuntimeError(f"Response exceeds {MAX_BYTES} bytes: {current}")
-                    return data.decode("utf-8")
-                finally:
-                    conn.close()
-            raise RuntimeError(f"Too many redirects for {url}")
-        except (http.client.HTTPException, OSError, TimeoutError, RuntimeError) as exc:
-            last_err = exc
-            if attempt < MAX_RETRIES:
-                time.sleep(0.5 * (2 ** attempt))
-
-    raise RuntimeError(f"Failed to fetch {url}: {last_err}") from last_err
 
 
 def normalize_pattern(pattern: str) -> str:
@@ -324,9 +271,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--js-output", type=Path, default=DEFAULT_JS_OUTPUT, help="Destination .js path.")
     args = parser.parse_args(argv)
 
-    qx_content = fetch_text(args.upstream_qx)
-    kelee_content = fetch_text(args.upstream_kelee)
-    script_content = fetch_text(args.upstream_script)
+    qx_content, kelee_content, script_content = fetch_many_text(
+        [args.upstream_qx, args.upstream_kelee, args.upstream_script],
+        user_agent=USER_AGENT,
+        timeout=REQUEST_TIMEOUT,
+        max_retries=MAX_RETRIES,
+        max_redirects=MAX_REDIRECTS,
+        max_bytes=MAX_BYTES,
+    )
     if "$done" not in script_content or "$response" not in script_content:
         raise ValueError("Upstream JS sanity check failed: unexpected script content")
 

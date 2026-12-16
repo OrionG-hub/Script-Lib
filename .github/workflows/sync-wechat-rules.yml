@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: sync-wechat-rules
+  group: auto-sync-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -41,4 +41,5 @@ jobs:
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m '🔧 chore(rule): 同步微信与 WeChat 直连规则集' \
             -m '* 自动从 v2fly 与 Loyalsoldier 同步官方域名并剔除广告域名'
+          git pull --rebase origin "${GITHUB_REF_NAME:-master}"
           git push

@@ -431,6 +431,8 @@ def render_shadowrocket(meta: dict[str, str], sections: dict[str, list[str]]) ->
         lines.extend(["", "[Body Rewrite]", *sections["Body Rewrite"]])
     if custom_map_local:
         lines.extend(["", "[Map Local]", *custom_map_local])
+    if sections.get("Panel"):
+        lines.extend(["", "[Panel]", *sections["Panel"]])
     if sections.get("Script"):
         lines.extend(["", "[Script]", *sections["Script"]])
     if sections.get("MITM"):

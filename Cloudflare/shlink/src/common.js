@@ -109,6 +109,14 @@ export function isPrivateHost(hostname) {
             const hi = parseInt(v4Hex[1], 16), lo = parseInt(v4Hex[2], 16);
             return isPrivateIpv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
         }
+        const v4CompatDotted = ip.match(/^::(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+        if (v4CompatDotted) return isPrivateIpv4(Number(v4CompatDotted[1]), Number(v4CompatDotted[2]), Number(v4CompatDotted[3]));
+        const v4CompatHex = ip.match(/^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+        if (v4CompatHex) {
+            const hi = parseInt(v4CompatHex[1], 16), lo = parseInt(v4CompatHex[2], 16);
+            return isPrivateIpv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
+        }
+        if (/^::[0-9a-f]{1,4}$/.test(ip) || /^64:ff9b::/.test(ip)) return true;
         return false;
     }
     const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);

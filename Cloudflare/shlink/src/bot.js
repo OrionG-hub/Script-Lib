@@ -1,14 +1,16 @@
 import { HttpError, reply, required, httpsBase, config, segments, allowed, apiRoot, upstream, readJson, safeEqual, rawLink, encodePath, isPrivateHost } from './common.js';
 import { repositoryInfo, giteaHeaders } from './raw.js';
 
-const HELP = '发送一个或多个 HTTP/HTTPS 链接（每行一条，最多 5 条）生成短链。普通网址已有自定义短链时会列出全部。\nGitea 文件或 Raw 代理链接使用文件名作为短码，私库自动携带 Raw Token。\n指定名称：/short 新名称 链接\n查询短链：/info 短码或短链\n更新目标：/update 短码或短链 新链接（支持多行批量，最多 5 条）\n刷新全部私库 Token：/update all\n删除短链：/del 短码或短链';
+const HELP = '发送一个或多个 HTTP/HTTPS 链接（每行一条，最多 5 条）生成短链。普通网址已有自定义短链时会列出全部。\n公开 Gitea / Raw 文件使用文件名作为短码，私库默认生成随机短码并自动携带 Raw Token。\n指定名称：/short 新名称 链接\n查询短链：/info 短码或短链\n更新目标：/update 短码或短链 新链接（支持多行批量，最多 5 条）\n刷新全部私库 Token：/update all\n删除短链：/del 短码或短链';
 const RAW_NAMED_TAG = 'gitea-raw-named';
+const RAW_PRIVATE_AUTO_TAG = 'gitea-raw-private-auto';
 const URL_NAMED_TAG = 'telegram-url-named';
 const TELEGRAM_MESSAGE_LIMIT = 4096;
 const PROBE_CONCURRENCY = 5;
 const MAX_LOOKUP_PAGES_FIRST = 3;
 const MAX_LOOKUP_PAGES_ALL = 5;
 const MAX_REFRESH_PAGES = 100;
+const MAX_REFRESH_UPDATES = 40;
 const MAX_BATCH_URLS = 5;
 const PROBE_TIMEOUT_MS = 8000;
 const MAX_PROBE_REDIRECTS = 5;
@@ -53,11 +55,11 @@ async function probeGiteaRaw(cfg, repo, file, ref, env, requiresAuth) {
         throw new HttpError('Gitea 文件可达性检查失败。', 502);
     }
 }
-function assertSafeProbeUrl(url, blockedOrigins) {
+function assertSafeProbeUrl(url, blockedHosts) {
     if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
         throw new HttpError('不允许探测内网、本地或内部服务地址。');
     }
-    if (isPrivateHost(url.hostname) || blockedOrigins.has(url.origin)) {
+    if (isPrivateHost(url.hostname) || blockedHosts.has(url.hostname.toLowerCase())) {
         throw new HttpError('不允许探测内网、本地或内部服务地址。');
     }
 }
@@ -81,13 +83,15 @@ function nextRedirectUrl(response, current, hop) {
     }
 }
 async function probeExternalUrl(urlString, env) {
-    const blockedOrigins = new Set();
-    if (typeof env.SHLINK_API_URL === 'string' && env.SHLINK_API_URL.trim()) {
-        try { blockedOrigins.add(new URL(httpsBase(env.SHLINK_API_URL)).origin); } catch { /* ignore invalid optional config */ }
+    const blockedHosts = new Set();
+    for (const key of ['SHLINK_API_URL', 'GITEA_URL', 'RAW_BASE_URL']) {
+        if (typeof env[key] === 'string' && env[key].trim()) {
+            try { blockedHosts.add(new URL(httpsBase(env[key])).hostname.toLowerCase()); } catch { /* ignore invalid optional config */ }
+        }
     }
     let current = new URL(urlString);
     for (let hop = 0; hop <= MAX_PROBE_REDIRECTS; hop++) {
-        assertSafeProbeUrl(current, blockedOrigins);
+        assertSafeProbeUrl(current, blockedHosts);
         let response = await fetchProbe(current.href, 'HEAD');
         if ([301, 302, 303, 307, 308].includes(response.status)) {
             await response.body?.cancel();
@@ -311,7 +315,8 @@ export async function refreshPrivateTokens(env) {
     const pending = [];
     let checked = 0;
     let skipped = 0;
-    for (let page = 1; page <= MAX_REFRESH_PAGES; page++) {
+    let hasMore = false;
+    for (let page = 1; page <= MAX_REFRESH_PAGES && !hasMore; page++) {
         const query = new URLSearchParams({ searchTerm: rawBase.origin, itemsPerPage: '100', orderBy: 'dateCreated-DESC', page: String(page) });
         const response = await upstream(`${base}/rest/v3/short-urls?${query}`, { headers });
         if (!response.ok) {
@@ -331,6 +336,10 @@ export async function refreshPrivateTokens(env) {
             if (parsed.searchParams.get('token') === newToken) {
                 skipped++;
                 continue;
+            }
+            if (pending.length >= MAX_REFRESH_UPDATES) {
+                hasMore = true;
+                break;
             }
             parsed.searchParams.set('token', newToken);
             pending.push({ shortCode: item.shortCode, longUrl: parsed.href });
@@ -357,7 +366,8 @@ export async function refreshPrivateTokens(env) {
     const parts = [`已更新 ${updated} 条私库短链`];
     if (skipped) parts.push(`跳过 ${skipped} 条已是最新`);
     if (failed) parts.push(`失败 ${failed} 条`);
-    return `${parts.join('，')}。`;
+    const suffix = hasMore ? `（单次上限 ${MAX_REFRESH_UPDATES} 条，请再次发送 /update all 继续刷新剩余短链）` : '';
+    return `${parts.join('，')}。${suffix}`;
 }
 export async function deleteShort(input, env) {
     const slug = resolveSlug(input, env);
@@ -368,17 +378,22 @@ export async function deleteShort(input, env) {
     if (!response.ok) throw new HttpError('Shlink 短链删除失败。', 502);
     return `已删除：${slug}`;
 }
-export async function shorten(longUrl, env, requested, rawFile = true) {
+export async function shorten(longUrl, env, requested, rawFile = true, isPrivate = false) {
     const { base, headers } = shlinkConfig(env);
     const namedTag = rawFile ? RAW_NAMED_TAG : URL_NAMED_TAG;
     if (requested === undefined) {
-        const existing = await existingNamed(longUrl, base, headers, namedTag, rawFile);
-        if (existing) return existing;
+        const existingNamedMatch = await existingNamed(longUrl, base, headers, namedTag, rawFile);
+        if (existingNamedMatch) return existingNamedMatch;
+        if (rawFile && isPrivate) {
+            const existingPrivateAuto = await existingNamed(longUrl, base, headers, RAW_PRIVATE_AUTO_TAG, true);
+            if (existingPrivateAuto) return existingPrivateAuto;
+        }
     }
-    const customSlug = rawFile || requested !== undefined ? shortName(longUrl, requested) : undefined;
+    const useFilenameSlug = rawFile && !isPrivate;
+    const customSlug = useFilenameSlug || requested !== undefined ? shortName(longUrl, requested) : undefined;
     const payload = { longUrl, customSlug, findIfExists: true, crawlable: false, forwardQuery: rawFile };
     if (rawFile) {
-        payload.tags = ['gitea-raw', namedTag];
+        payload.tags = ['gitea-raw', customSlug === undefined ? RAW_PRIVATE_AUTO_TAG : namedTag];
     } else {
         // Supply a title so Shlink does not fetch the submitted URL to resolve it.
         payload.title = new URL(longUrl).hostname;
@@ -406,7 +421,7 @@ async function handleText(trimmed, env) {
         const command = trimmed.match(/^\/short(?:@\w+)?\s+(\S+)\s+(\S+)$/u);
         if (!command) throw new HttpError('用法：/short 新名称 链接');
         const link = await convert(command[2], env);
-        return shorten(link.longUrl, env, command[1], link.rawFile);
+        return shorten(link.longUrl, env, command[1], link.rawFile, link.private);
     }
     if (/^\/info(?:@\w+)?(?:\s|$)/u.test(trimmed)) {
         const command = trimmed.match(/^\/info(?:@\w+)?\s+(\S+)$/u);
@@ -445,13 +460,13 @@ async function handleText(trimmed, env) {
     const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     if (lines.length === 1) {
         const link = await convert(lines[0], env);
-        return shorten(link.longUrl, env, undefined, link.rawFile);
+        return shorten(link.longUrl, env, undefined, link.rawFile, link.private);
     }
     if (lines.length > MAX_BATCH_URLS) throw new HttpError(`单次最多批量处理 ${MAX_BATCH_URLS} 条链接。`);
     const results = await Promise.all(lines.map(async line => {
         try {
             const link = await convert(line, env);
-            return await shorten(link.longUrl, env, undefined, link.rawFile);
+            return await shorten(link.longUrl, env, undefined, link.rawFile, link.private);
         } catch (error) {
             if (!(error instanceof HttpError)) throw error;
             return `失败：${error.status === 500 ? '服务配置不完整，请联系管理员。' : error.message}`;

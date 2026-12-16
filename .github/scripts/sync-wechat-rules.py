@@ -2,14 +2,12 @@
 
 import argparse
 import datetime as dt
-import http.client
 import ipaddress
 from pathlib import Path
 import re
-import ssl
 import sys
-import time
-from urllib.parse import quote, urljoin, urlsplit
+
+from http_utils import fetch_many_text
 
 UPSTREAM_V2FLY_TENCENT_URL = (
     "https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/tencent"
@@ -29,7 +27,6 @@ MAX_RETRIES = 3
 MAX_REDIRECTS = 5
 MAX_BYTES = 8 * 1024 * 1024
 USER_AGENT = "Mozilla/5.0 (compatible; Orion-Script-Lib-WeChat-Rules-Sync/1.0)"
-REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 V2FLY_WECHAT_KEYWORDS = (
     "wechat",
@@ -70,56 +67,6 @@ CURATED_IPV4_CIDRS = (
     "157.148.62.0/24",
     "182.50.12.0/24",
 )
-
-
-def fetch_text(url: str) -> str:
-    """Fetch UTF-8 text over HTTPS with retry and redirect support."""
-    last_err: Exception | None = None
-    ssl_ctx = ssl.create_default_context()
-
-    for attempt in range(MAX_RETRIES + 1):
-        try:
-            current = url
-            for _ in range(MAX_REDIRECTS + 1):
-                parsed = urlsplit(current)
-                if parsed.scheme != "https" or not parsed.hostname:
-                    raise ValueError(f"Only HTTPS URLs are supported: {current}")
-                target = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
-                if parsed.query:
-                    target = f"{target}?{parsed.query}"
-
-                conn = http.client.HTTPSConnection(
-                    parsed.hostname,
-                    parsed.port or 443,
-                    timeout=REQUEST_TIMEOUT,
-                    context=ssl_ctx,
-                )
-                try:
-                    conn.request("GET", target, headers={"User-Agent": USER_AGENT})
-                    resp = conn.getresponse()
-                    if resp.status in REDIRECT_STATUSES:
-                        location = resp.getheader("Location")
-                        resp.read()
-                        if not location:
-                            raise RuntimeError(f"HTTP {resp.status} redirect missing Location: {current}")
-                        current = urljoin(current, location)
-                        continue
-                    if resp.status != 200:
-                        resp.read()
-                        raise RuntimeError(f"HTTP {resp.status} fetching {current}")
-                    data = resp.read(MAX_BYTES + 1)
-                    if len(data) > MAX_BYTES:
-                        raise RuntimeError(f"Response exceeds {MAX_BYTES} bytes: {current}")
-                    return data.decode("utf-8")
-                finally:
-                    conn.close()
-            raise RuntimeError(f"Too many redirects for {url}")
-        except (http.client.HTTPException, OSError, TimeoutError, RuntimeError) as exc:
-            last_err = exc
-            if attempt < MAX_RETRIES:
-                time.sleep(0.5 * (2 ** attempt))
-
-    raise RuntimeError(f"Failed to fetch {url}: {last_err}") from last_err
 
 
 def parse_v2fly_tencent(content: str) -> tuple[set[str], set[str]]:
@@ -293,9 +240,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--ip-output", type=Path, default=DEFAULT_IP_OUTPUT)
     args = parser.parse_args(argv)
 
-    v2fly_text = fetch_text(args.v2fly_url)
-    loyalsoldier_text = fetch_text(args.loyalsoldier_url)
-    bm7_text = fetch_text(args.blackmatrix7_url)
+    v2fly_text, loyalsoldier_text, bm7_text = fetch_many_text(
+        [args.v2fly_url, args.loyalsoldier_url, args.blackmatrix7_url],
+        user_agent=USER_AGENT,
+        timeout=REQUEST_TIMEOUT,
+        max_retries=MAX_RETRIES,
+        max_redirects=MAX_REDIRECTS,
+        max_bytes=MAX_BYTES,
+    )
 
     rendered = build_ruleset(v2fly_text, loyalsoldier_text, bm7_text)
     rendered_ip = build_ip_ruleset(bm7_text)

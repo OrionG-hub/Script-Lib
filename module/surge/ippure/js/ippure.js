@@ -5,18 +5,27 @@
 
 const API_URL = "https://my.ippure.com/v1/info";
 
+function safeDecodeComponent(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch (_) {
+    return s;
+  }
+}
+
+function normalizeArgValue(v) {
+  if (typeof v === "boolean") return v ? "1" : "0";
+  const s = String(v).trim();
+  return s === "true" ? "1" : s === "false" ? "0" : s;
+}
+
 function parseArgs(raw) {
   const args = {};
   if (!raw) return args;
   if (typeof raw === "object") {
     for (const [k, v] of Object.entries(raw)) {
       if (v === undefined || v === null) continue;
-      if (typeof v === "boolean") {
-        args[k] = v ? "1" : "0";
-      } else {
-        const s = String(v).trim();
-        args[k] = s === "true" ? "1" : s === "false" ? "0" : s;
-      }
+      args[k] = normalizeArgValue(v);
     }
     return args;
   }
@@ -24,8 +33,8 @@ function parseArgs(raw) {
   for (const part of raw.split("&")) {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
-    const key = part.slice(0, idx).trim();
-    if (key) args[key] = part.slice(idx + 1).trim();
+    const key = safeDecodeComponent(part.slice(0, idx)).trim();
+    if (key) args[key] = normalizeArgValue(safeDecodeComponent(part.slice(idx + 1)));
   }
   return args;
 }
@@ -113,7 +122,7 @@ function main() {
   const args = parseArgs(typeof $argument !== "undefined" ? $argument : "");
   const title = args.TITLE || "IPPure";
   const timeout = Math.min(14, Math.max(2, Number(args.TIMEOUT) || 8));
-  const showTimezone = args.SHOW_TIMEZONE === "1";
+  const showTimezone = /^(?:1|true|yes|on)$/i.test(args.SHOW_TIMEZONE || "");
 
   $httpClient.get(
     {

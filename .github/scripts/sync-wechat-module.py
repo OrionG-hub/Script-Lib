@@ -1,14 +1,12 @@
 """Sync and optimize WeChat ad-removal Surge module and JS from upstream."""
 
 import argparse
-import http.client
 import json
 from pathlib import Path
 import re
-import ssl
 import sys
-import time
-from urllib.parse import quote, urljoin, urlsplit
+
+from http_utils import fetch_many_text
 
 UPSTREAM_MP_SGMODULE_URL = (
     "https://raw.githubusercontent.com/QingRex/LoonKissSurge/refs/heads/main/"
@@ -33,7 +31,6 @@ MAX_RETRIES = 3
 MAX_REDIRECTS = 5
 MAX_BYTES = 2 * 1024 * 1024
 USER_AGENT = "Orion-Script-Lib-WeChat-Sync/1.0"
-REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 HEADER_TEMPLATE = """#!name=微信去广告
 #!desc=微信公众号、小程序去广告及遥测拦截。
@@ -88,56 +85,6 @@ BASE_AD_DELETES: tuple[str, ...] = (
 )
 
 APPMSGAD_ONLY_DELETES: tuple[str, ...] = ("appid",)
-
-
-def fetch_text(url: str) -> str:
-    """Fetch UTF-8 text over HTTPS with retry and redirect support."""
-    last_err: Exception | None = None
-    ssl_ctx = ssl.create_default_context()
-
-    for attempt in range(MAX_RETRIES + 1):
-        try:
-            current = url
-            for _ in range(MAX_REDIRECTS + 1):
-                parsed = urlsplit(current)
-                if parsed.scheme != "https" or not parsed.hostname:
-                    raise ValueError(f"Only HTTPS URLs are supported: {current}")
-                target = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
-                if parsed.query:
-                    target = f"{target}?{parsed.query}"
-
-                conn = http.client.HTTPSConnection(
-                    parsed.hostname,
-                    parsed.port or 443,
-                    timeout=REQUEST_TIMEOUT,
-                    context=ssl_ctx,
-                )
-                try:
-                    conn.request("GET", target, headers={"User-Agent": USER_AGENT})
-                    resp = conn.getresponse()
-                    if resp.status in REDIRECT_STATUSES:
-                        location = resp.getheader("Location")
-                        resp.read()
-                        if not location:
-                            raise RuntimeError(f"HTTP {resp.status} redirect missing Location: {current}")
-                        current = urljoin(current, location)
-                        continue
-                    if resp.status != 200:
-                        resp.read()
-                        raise RuntimeError(f"HTTP {resp.status} fetching {current}")
-                    data = resp.read(MAX_BYTES + 1)
-                    if len(data) > MAX_BYTES:
-                        raise RuntimeError(f"Response exceeds {MAX_BYTES} bytes: {current}")
-                    return data.decode("utf-8")
-                finally:
-                    conn.close()
-            raise RuntimeError(f"Too many redirects for {url}")
-        except (http.client.HTTPException, OSError, TimeoutError, RuntimeError) as exc:
-            last_err = exc
-            if attempt < MAX_RETRIES:
-                time.sleep(0.5 * (2 ** attempt))
-
-    raise RuntimeError(f"Failed to fetch {url}: {last_err}") from last_err
 
 
 def parse_sgmodule_sections(content: str) -> tuple[str | None, dict[str, list[str]]]:
@@ -406,9 +353,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--js-output", type=Path, default=DEFAULT_JS_OUTPUT, help="Destination .js path.")
     args = parser.parse_args(argv)
 
-    mp_content = fetch_text(args.upstream_mp)
-    mini_content = fetch_text(args.upstream_mini)
-    js_content = fetch_text(args.upstream_js)
+    mp_content, mini_content, js_content = fetch_many_text(
+        [args.upstream_mp, args.upstream_mini, args.upstream_js],
+        user_agent=USER_AGENT,
+        timeout=REQUEST_TIMEOUT,
+        max_retries=MAX_RETRIES,
+        max_redirects=MAX_REDIRECTS,
+        max_bytes=MAX_BYTES,
+    )
 
     upstream_assignments, upstream_deletes = parse_upstream_wechat_js(js_content)
     rendered_module = build_module(mp_content, mini_content, args.script_url)

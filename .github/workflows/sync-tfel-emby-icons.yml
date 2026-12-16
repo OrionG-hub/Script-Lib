@@ -20,7 +20,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: sync-tfel-emby-icons
+  group: auto-sync-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -56,4 +56,5 @@ jobs:
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m '🔧 chore: 同步 Sakura Emby 图标镜像' \
             -m $'* 同步上游索引和 PNG 图片的变更\n* 更新索引中的仓库图片链接'
+          git pull --rebase origin "${GITHUB_REF_NAME:-master}"
           git push

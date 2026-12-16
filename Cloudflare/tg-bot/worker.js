@@ -31,7 +31,6 @@ const DEFAULTS = {
 
     // 风控设置
     block_threshold: "5",
-    enable_admin_receipt: "false", // 默认关闭管理员回执
 
     // 转发类型开关配置
     enable_image_forwarding: "true", enable_link_forwarding: "true", enable_text_forwarding: "true",
@@ -91,7 +90,7 @@ export default {
     async fetch(req, env, ctx) {
         try {
             const url = new URL(req.url);
-            if (req.method === "POST" && url.pathname !== "/submit_token" && !isTelegramWebhook(req, env)) {
+            if (req.method === "POST" && url.pathname !== "/submit_token" && !(await isTelegramWebhook(req, env))) {
                 return new Response("Forbidden", { status: 403 });
             }
             // GET 根路径健康检查无需访问 D1
@@ -122,7 +121,7 @@ export default {
             }
         } catch (e) {
             console.error("Critical Worker Error:", e);
-            return new Response(`Internal Server Error: ${e?.message || e}`, { status: 500 });
+            return new Response("Internal Server Error", { status: 500 });
         }
         return new Response("404 Not Found", { status: 404 });
     }
@@ -319,7 +318,8 @@ async function migrateDb(env) {
         db.prepare("CREATE INDEX IF NOT EXISTS idx_messages_topic_message_id ON messages(topic_message_id)"),
         db.prepare("CREATE INDEX IF NOT EXISTS idx_processed_updates_time ON processed_updates(processed_at)"),
         db.prepare("CREATE INDEX IF NOT EXISTS idx_rate_limits_expires ON rate_limits(expires_at)"),
-        db.prepare("CREATE INDEX IF NOT EXISTS idx_users_admission ON users(admission_state, admission_requested_at, user_id)")
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_users_admission ON users(admission_state, admission_requested_at, user_id)"),
+        db.prepare("CREATE INDEX IF NOT EXISTS idx_admission_queue_active ON admission_queue(user_id) WHERE failed_at IS NULL")
     ]);
     await migrateReviewQueueCounts(env);
     await db.prepare("INSERT OR REPLACE INTO config (key, value) VALUES (?, '1')").bind(SCHEMA_MIGRATION_KEY).run();
@@ -640,7 +640,16 @@ async function handleUserDelete(msg, u, env) {
 async function handleAdminDelete(msg, env, delCmd = parseDelCommand(msg.text || msg.caption || "")) {
     if (!msg.message_thread_id || !(await isAuthAdmin(msg.from.id, env))) return;
 
-    if (delCmd?.type === "all") return handleAdminBatchDelete(msg, env, { all: true });
+    if (delCmd?.type === "all") {
+        if (!(await isPrimaryAdmin(msg.from.id, env))) {
+            return api(env.BOT_TOKEN, "sendMessage", {
+                chat_id: msg.chat.id,
+                message_thread_id: msg.message_thread_id,
+                text: "⚠️ 仅主管理员可执行 /del all"
+            });
+        }
+        return handleAdminBatchDelete(msg, env, { all: true });
+    }
     if (delCmd?.type === "count") return handleAdminBatchDelete(msg, env, { count: delCmd.count });
     if (delCmd?.type === "invalid") {
         return api(env.BOT_TOKEN, "sendMessage", {
@@ -738,24 +747,19 @@ async function handleAdminBatchDelete(msg, env, options = {}) {
             }).catch(() => {});
         }
 
+        const topicMids = [];
+        const userMids = [];
         for (const r of mapped) {
             const topicMid = parseInt(r.topic_message_id);
             const userMid = parseInt(r.message_id);
-
-            if (Number.isFinite(topicMid) && (!keepCardMsgId || topicMid !== keepCardMsgId)) {
-                await api(env.BOT_TOKEN, "deleteMessage", {
-                    chat_id: msg.chat.id,
-                    message_id: topicMid
-                }).then(() => { adminDeleted += 1; }).catch(() => {});
-            }
-
-            if (Number.isFinite(userMid)) {
-                await api(env.BOT_TOKEN, "deleteMessage", {
-                    chat_id: u.user_id,
-                    message_id: userMid
-                }).then(() => { userDeleted += 1; }).catch(() => {});
-            }
+            if (Number.isFinite(topicMid) && (!keepCardMsgId || topicMid !== keepCardMsgId)) topicMids.push(topicMid);
+            if (Number.isFinite(userMid)) userMids.push(userMid);
         }
+
+        [adminDeleted, userDeleted] = await Promise.all([
+            batchDeleteMessages(env.BOT_TOKEN, msg.chat.id, topicMids),
+            batchDeleteMessages(env.BOT_TOKEN, u.user_id, userMids)
+        ]);
 
         if (options.all) {
             await sql(env, "DELETE FROM messages WHERE user_id=?", [u.user_id]);
@@ -1292,21 +1296,29 @@ async function drainAdmissionQueue(id, env) {
 async function processAdmissionJobs(env) {
     await dbInit(env);
     const db = env.TG_BOT_DB;
+    const hasWork = await db.prepare(`
+        SELECT
+            EXISTS (SELECT 1 FROM admission_queue WHERE failed_at IS NULL) AS has_queue,
+            EXISTS (SELECT 1 FROM users WHERE admission_state='pending') AS has_pending
+    `).first();
+    if (!hasWork?.has_queue && !hasWork?.has_pending) return;
+
     const now = Date.now();
-    const { admission } = await getContactPolicy(env);
+    const { admission } = hasWork.has_pending ? await getContactPolicy(env) : { admission: false };
     const [cards, deliveries] = await Promise.all([
         admission ? db.prepare(`
             SELECT user_id FROM users WHERE admission_state='pending' AND COALESCE(review_card_lease, 0)<=?
                 AND (review_card_id IS NULL OR review_card_version<>? OR review_card_count IS NOT review_queue_count)
             ORDER BY admission_requested_at LIMIT 4
         `).bind(now, REVIEW_CARD_VERSION).all() : { results: [] },
-        db.prepare(`
-            SELECT user_id FROM users WHERE COALESCE(review_drain_lease, 0)<=?
-                AND (admission_state='allowlisted' OR (admission_state='approved' AND user_state='verified'))
-                AND COALESCE(is_blocked, 0)=0 AND COALESCE(is_muted, 0)=0
-                AND EXISTS (SELECT 1 FROM admission_queue WHERE admission_queue.user_id=users.user_id AND failed_at IS NULL)
-            ORDER BY review_drain_at, user_id LIMIT 2
-        `).bind(now).all()
+        hasWork.has_queue ? db.prepare(`
+            SELECT u.user_id FROM (SELECT DISTINCT user_id FROM admission_queue WHERE failed_at IS NULL) q
+            JOIN users u ON u.user_id = q.user_id
+            WHERE COALESCE(u.review_drain_lease, 0)<=?
+                AND (u.admission_state='allowlisted' OR (u.admission_state='approved' AND u.user_state='verified'))
+                AND COALESCE(u.is_blocked, 0)=0 AND COALESCE(u.is_muted, 0)=0
+            ORDER BY u.review_drain_at, u.user_id LIMIT 2
+        `).bind(now).all() : { results: [] }
     ]);
     const results = await Promise.allSettled([
         ...cards.results.map(row => refreshReviewCard(row.user_id, env)),
@@ -1397,6 +1409,11 @@ async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLim
             }
             const now = Date.now();
             if (now - (CACHE.warn_cd[id] || 0) < 3000) return;
+            if (Object.keys(CACHE.warn_cd).length > 500) {
+                for (const [uid, ts] of Object.entries(CACHE.warn_cd)) {
+                    if (now - ts >= 3000) delete CACHE.warn_cd[uid];
+                }
+            }
             CACHE.warn_cd[id] = now;
             return api(env.BOT_TOKEN, "sendMessage", {
                 chat_id: id, text: "❗️ 请发送 /start 完成验证。", reply_to_message_id: msg.message_id
@@ -1422,8 +1439,7 @@ async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLim
 // 首次接入：渲染欢迎页面与验证环节
 async function sendStart(id, msg, env, approvalRequired) {
     let welcomeRaw = await getCfg('welcome_msg', env);
-    const firstName = (msg.from.first_name || "用户").replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    const nameDisplay = escape(firstName);
+    const nameDisplay = escape(msg.from.first_name || "用户");
 
     let mediaConfig = null;
     let welcomeText = welcomeRaw;
@@ -2065,13 +2081,13 @@ async function handleBackup(msg, meta, env) {
     const bid = await getCfg('backup_group_id', env);
     if (!bid) return;
     try {
-        const header = `<b>📨 备份</b> ${meta.name} (${meta.userId})`;
+        const header = `<b>📨 备份</b> ${escape(meta.name)} (${escape(meta.userId)})`;
         if (msg.text) await api(env.BOT_TOKEN, "sendMessage", { chat_id: bid, text: header + "\n" + escape(msg.text), parse_mode: "HTML" });
         else {
             await api(env.BOT_TOKEN, "sendMessage", { chat_id: bid, text: header, parse_mode: "HTML" });
             await api(env.BOT_TOKEN, "copyMessage", { chat_id: bid, from_chat_id: msg.chat.id, message_id: msg.message_id });
         }
-    } catch (e) {}
+    } catch (e) { console.warn("Backup failed:", e?.message || e); }
 }
 
 // --- 6. 管理员功能模块 (双向交互枢纽) ---
@@ -2332,10 +2348,13 @@ async function handleVerifyPage(url, env) {
     const mode = await getCfg('captcha_mode', env);
     const siteKey = mode === 'recaptcha' ? env.RECAPTCHA_SITE_KEY : env.TURNSTILE_SITE_KEY;
     if (!uid || !siteKey) return new Response("Miss Config (Check Mode/Key)", { status: 400 });
+    if (!/^[1-9]\d{0,19}$/.test(uid) || !/^[A-Za-z0-9_-]{0,128}$/.test(nonce)) {
+        return new Response("Invalid parameters", { status: 400 });
+    }
     const scriptUrl = mode === 'recaptcha' ? "https://www.google.com/recaptcha/api.js" : "https://challenges.cloudflare.com/turnstile/v0/api.js";
     const divClass = mode === 'recaptcha' ? "g-recaptcha" : "cf-turnstile";
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="${scriptUrl}" async defer></script><style>body{display:flex;justify-content:center;align-items:center;height:100vh;background:#fff;font-family:sans-serif}#c{text-align:center;padding:20px;background:#f0f0f0;border-radius:10px}</style></head><body><div id="c"><h3>🛡️ 安全验证</h3><div class="${divClass}" data-sitekey="${escape(siteKey)}" data-callback="S"></div><div id="m"></div></div><script>const tg=window.Telegram.WebApp;tg.ready();const UI_USER_ID=${JSON.stringify(uid)};const UI_NONCE=${JSON.stringify(nonce)};function S(t){document.getElementById('m').innerText='验证中...';fetch('/submit_token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t,userId:UI_USER_ID,nonce:UI_NONCE,initData:tg.initData||''})}).then(r=>r.json()).then(d=>{if(d.success){document.getElementById('m').innerText='✅';setTimeout(()=>{tg.close();window.close();},1000)}else{document.getElementById('m').innerText='❌'}}).catch(e=>{document.getElementById('m').innerText='Error'})}</script></body></html>`;
-    return new Response(html, { headers: { "Content-Type": "text/html" } });
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><script src="https://telegram.org/js/telegram-web-app.js"></script><script src="${scriptUrl}" async defer></script><style>body{display:flex;justify-content:center;align-items:center;height:100vh;background:#fff;font-family:sans-serif}#c{text-align:center;padding:20px;background:#f0f0f0;border-radius:10px}</style></head><body><div id="c"><h3>🛡️ 安全验证</h3><div class="${divClass}" data-sitekey="${escapeHtmlAttr(siteKey)}" data-callback="S"></div><div id="m"></div></div><script>const tg=window.Telegram.WebApp;tg.ready();const UI_USER_ID=${safeJsonForScript(uid)};const UI_NONCE=${safeJsonForScript(nonce)};function S(t){document.getElementById('m').innerText='验证中...';fetch('/submit_token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t,userId:UI_USER_ID,nonce:UI_NONCE,initData:tg.initData||''})}).then(r=>r.json()).then(d=>{if(d.success){document.getElementById('m').innerText='✅';setTimeout(()=>{tg.close();window.close();},1000)}else{document.getElementById('m').innerText='❌'}}).catch(e=>{document.getElementById('m').innerText='Error'})}</script></body></html>`;
+    return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
 async function handleTokenSubmit(req, env) {
@@ -2958,11 +2977,11 @@ async function handleAdminConfig(cid, mid, type, key, val, env) {
 
 async function getFilterKB(env) {
     const filters = [
-        [["回执", "enable_admin_receipt"], ["转发", "enable_forward_forwarding"]],
-        [["媒体", "enable_image_forwarding"], ["语音", "enable_audio_forwarding"]],
-        [["贴纸", "enable_sticker_forwarding"], ["链接", "enable_link_forwarding"]],
-        [["个人转发", "enable_user_forwarding"], ["群组转发", "enable_group_forwarding"]],
-        [["频道转发", "enable_channel_forwarding"], ["文本", "enable_text_forwarding"]]
+        [["转发", "enable_forward_forwarding"], ["媒体", "enable_image_forwarding"]],
+        [["语音", "enable_audio_forwarding"], ["贴纸", "enable_sticker_forwarding"]],
+        [["链接", "enable_link_forwarding"], ["个人转发", "enable_user_forwarding"]],
+        [["群组转发", "enable_group_forwarding"], ["频道转发", "enable_channel_forwarding"]],
+        [["文本", "enable_text_forwarding"]]
     ];
     const keyboard = await Promise.all(filters.map(row => Promise.all(row.map(async ([label, key]) => {
         const enabled = await getBool(key, env);
@@ -3023,8 +3042,20 @@ async function handleAdminInput(id, msg, state, env) {
         }
         else if (k.endsWith('_add')) {
             k = k.replace('_add', ''); const realK = k==='ar'?'keyword_responses':(k==='kw'?'block_keywords':'authorized_admins'); const list = await getJsonCfg(realK, env);
-            if (k === 'ar') { const [kk, rr] = txt.split('==='); if(kk && rr) list.push({keywords:kk, response:rr, id:Date.now()}); else return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "❌ 格式识别异常，请使用：关键词===回复内容" }); }
-            else list.push(txt);
+            if (k === 'ar') {
+                const sep = txt.indexOf('===');
+                const kk = sep >= 0 ? txt.slice(0, sep).trim() : '';
+                const rr = sep >= 0 ? txt.slice(sep + 3).trim() : '';
+                if (!kk || !rr) return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "❌ 格式识别异常，请使用：关键词===回复内容" });
+                if (!validateRulePattern(kk)) return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "❌ 正则语法无效、过长或包含不安全回溯模式，请修改后重试。" });
+                list.push({ keywords: kk, response: rr, id: Date.now() });
+            } else if (k === 'kw') {
+                const kw = txt.trim();
+                if (!validateRulePattern(kw)) return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "❌ 屏蔽词正则无效、过长或包含不安全回溯模式，请修改后重试。" });
+                list.push(kw);
+            } else {
+                list.push(txt.trim());
+            }
             val = JSON.stringify(list); k = realK;
         } else if (k === 'authorized_admins') { val = JSON.stringify(txt.split(/[,，]/).map(s => s.trim()).filter(Boolean)); }
         await setCfg(k, val, env); await deleteCfg(`admin_state:${id}`, env);
@@ -3038,6 +3069,25 @@ async function handleAdminInput(id, msg, state, env) {
 const getBool = async (k, e) => (await getCfg(k, e)) === 'true';
 const getJsonCfg = async (k, e) => safeParse(await getCfg(k, e), []);
 const escape = t => (t||"").toString().replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const escapeHtmlAttr = t => escape(t).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const safeJsonForScript = v => JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+
+async function batchDeleteMessages(token, chatId, ids) {
+    let deleted = 0;
+    for (let i = 0; i < ids.length; i += MAX_BATCH_DELETE) {
+        const chunk = ids.slice(i, i + MAX_BATCH_DELETE);
+        try {
+            await api(token, "deleteMessages", { chat_id: chatId, message_ids: chunk });
+            deleted += chunk.length;
+        } catch {
+            const results = await Promise.allSettled(
+                chunk.map(mid => api(token, "deleteMessage", { chat_id: chatId, message_id: mid }))
+            );
+            deleted += results.filter(r => r.status === 'fulfilled').length;
+        }
+    }
+    return deleted;
+}
 
 function parseIdsToSet(str) {
     return new Set((str || "").toString().split(/[,，]/).map(s => s.trim()).filter(Boolean));
@@ -3078,12 +3128,18 @@ function parseAdminCommand(raw) {
     return match ? { command: match[1].toLowerCase(), arg: match[2] || "" } : null;
 }
 
+function validateRulePattern(pattern) {
+    if (!pattern || typeof pattern !== "string") return false;
+    const p = pattern.trim();
+    if (!p || p.length > REGEX_MAX_PATTERN_LEN) return false;
+    if (REGEX_REJECT_PATTERNS.some(re => re.test(p))) return false;
+    try { new RegExp(p, 'i'); return true; } catch { return false; }
+}
+
 function safeRegexTest(pattern, text) {
     try {
-        if (!pattern || typeof pattern !== "string") return false;
+        if (!validateRulePattern(pattern)) return false;
         const p = pattern.trim();
-        if (!p || p.length > REGEX_MAX_PATTERN_LEN) return false;
-        if (REGEX_REJECT_PATTERNS.some(re => re.test(p))) return false;
         const t = (text || "").toString();
         return new RegExp(p, 'gi').test(t.length > REGEX_MAX_TEXT_LEN ? t.slice(0, REGEX_MAX_TEXT_LEN) : t);
     } catch {
@@ -3104,20 +3160,27 @@ function isTopicMissing(error) {
     return /message thread not found|message_thread_invalid|topic_deleted/i.test(String(error?.message || ""));
 }
 
-function isTelegramWebhook(req, env) {
+async function isTelegramWebhook(req, env) {
     const secret = (env.TELEGRAM_WEBHOOK_SECRET || "").toString();
     if (!secret) return false;
     const header = req.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
     return timingSafeEqualStr(header, secret);
 }
 
-function timingSafeEqualStr(a, b) {
-    const aa = (a || "").toString();
-    const bb = (b || "").toString();
-    let out = aa.length ^ bb.length;
-    const len = Math.max(aa.length, bb.length);
-    for (let i = 0; i < len; i++) out |= (aa.charCodeAt(i) || 0) ^ (bb.charCodeAt(i) || 0);
-    return out === 0;
+const textEncoder = new TextEncoder();
+async function timingSafeEqualStr(a, b) {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const [aHash, bHash] = await Promise.all([
+        crypto.subtle.digest("SHA-256", textEncoder.encode(a)),
+        crypto.subtle.digest("SHA-256", textEncoder.encode(b))
+    ]);
+    if (typeof crypto.subtle.timingSafeEqual === "function") {
+        return crypto.subtle.timingSafeEqual(aHash, bHash);
+    }
+    const left = new Uint8Array(aHash), right = new Uint8Array(bHash);
+    let diff = 0;
+    for (let i = 0; i < left.length; i++) diff |= left[i] ^ right[i];
+    return diff === 0;
 }
 
 function genNonce(bytes = 24) {

@@ -28,19 +28,7 @@ Temporary Items
 # 2. IntelliJ IDEA 与主流编辑器缓存
 # 拦截 IDE 本地工作区、缓存目录和个人 UI 配置
 # =======================================================================
-.idea/workspace.xml
-.idea/tasks.xml
-.idea/usage.statistics.xml
-.idea/dictionaries
-.idea/shelf/
-.idea/compiler.xml
-.idea/jarRepositories.xml
-.idea/modules.xml
-.idea/vcs.xml
-.idea/misc.xml
-.idea/uiDesigner.xml
-.idea/jsLibraryMappings.xml
-.idea/claudeCodeTabState.xml
+.idea/
 # 拦截旧版 IDEA 和 Eclipse 文件
 *.iml
 *.iws
@@ -131,6 +119,10 @@ coverage/
 # 7. 运维、Docker与环境配置
 # 防止云原生环境中的密钥、环境变量泄露
 # =======================================================================
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
 .env
 .env.local
 .env.development.local

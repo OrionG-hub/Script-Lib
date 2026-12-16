@@ -28,11 +28,11 @@ https://raw.example.com/repository/config.yaml
 https://raw.example.com/repository/config.yaml?ref=feature%2Ffoo
 ```
 
-Bot 使用去掉最后一个扩展名的文件名作为短码，例如 `Clash.yaml` → `https://go.example.com/Clash`；大小写保留，空格转为连字符。相同目标复用已有文件名短链；原随机短链继续有效。
+公开 Gitea / Raw 文件使用去掉最后一个扩展名的文件名作为短码，例如 `Clash.yaml` → `https://go.example.com/Clash`；私库默认由 Shlink 生成随机短码，避免通过文件名枚举私库链接。大小写保留，空格转为连字符。相同目标复用已有短链；原随机短链继续有效。
 
-名称被其他目标占用时，Bot 提示冲突，不覆盖、不自动加序号。可发送 `/short MyClash 链接` 指定新名称；之后单独发送该文件的 Gitea 或 Raw 链接也会返回已指定的短链。名称支持 1–128 个中英文、数字、点、下划线或连字符，不能是 `.` 或 `..`。
+名称被其他目标占用时，Bot 提示冲突，不覆盖、不自动加序号。可发送 `/short MyClash 链接` 指定自定义名称（私库也支持显式指定）；之后单独发送该文件的 Gitea 或 Raw 链接也会返回已指定的短链。名称支持 1–128 个中英文、数字、点、下划线或连字符，不能是 `.` 或 `..`。
 
-文件名短链使用 `gitea-raw` 和 `gitea-raw-named` 标签记录在 Shlink 中。Bot 先查询同目标的文件名短链，再使用 `customSlug` 与 `findIfExists` 创建或复用；不会删除或覆盖旧短链。
+公开文件短链使用 `gitea-raw` 和 `gitea-raw-named` 标签，私库自动短链使用 `gitea-raw` 和 `gitea-raw-private-auto` 标签。Bot 先查询同目标的已有短链，再按需创建或复用；不会删除或覆盖旧短链。
 
 Gitea 原链接与对应的 Cloudflare Raw 代理链接会使用相同目标，复用已有短链；没有记录时才创建。代理链接保留 `ref`，默认分支的显式 `ref` 会省略，输入中的 Token、其他查询参数和片段不沿用；私库统一使用配置中的 TOKEN。
 
@@ -121,7 +121,7 @@ PY
 
 ## 私库访问：沿用 Raw TOKEN
 
-**私库短链自动携带配置中的 Raw TOKEN，无需手动追加参数。** Bot 将 `token` 写入 Shlink 保存的 Raw 目标地址，回复保持为简洁短链；分支、标签和提交信息仍保留。公开仓库目标不附加 Token，输入链接中的查询参数不会被沿用。
+**私库短链自动携带配置中的 Raw TOKEN，默认使用随机短码，无需手动追加参数。** Bot 将 `token` 写入 Shlink 保存的 Raw 目标地址，回复保持为简洁短链；分支、标签和提交信息仍保留。公开仓库目标不附加 Token，输入链接中的查询参数不会被沿用。
 
 已有不带 Token 的旧短链不会自动修改，请重新发送文件链接或使用 `/update` 更新。更换 `TOKEN` 时可将旧值暂存到 `TOKEN_PREVIOUS`，再发送 `/update all` 一键刷新所有私库短链，完成后移除 `TOKEN_PREVIOUS` 即可。
 

@@ -30,8 +30,8 @@ export default {
     async fetch(request, env, ctx) {
         const url = new URL(request.url);
 
-        if (request.method === "GET" && url.pathname === "/init") {
-            if (!timingSafeEqual(url.searchParams.get("secret"), env.TELEGRAM_WEBHOOK_SECRET)) {
+        if (request.method === "POST" && url.pathname === "/init") {
+            if (!(await timingSafeEqual(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET))) {
                 return textResponse("Unauthorized", 401);
             }
             await initDb(env);
@@ -46,7 +46,7 @@ export default {
             return textResponse("Not Found", 404);
         }
 
-        if (!timingSafeEqual(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET)) {
+        if (!(await timingSafeEqual(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.TELEGRAM_WEBHOOK_SECRET))) {
             return textResponse("Unauthorized", 401);
         }
 
@@ -87,6 +87,7 @@ async function initDb(env) {
         PRIMARY KEY (group_key, message_id)
       )
     `),
+        env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_processed_messages_created ON processed_messages(created_at)`),
     ]);
 }
 
@@ -104,13 +105,21 @@ async function handleUpdate(update, env) {
     const message = update?.message;
     if (!message?.chat?.id || !message?.from?.id || !message?.message_id) return;
 
+    if (message.chat.type !== "private") return;
+
     const chatId = message.chat.id;
     const userId = message.from.id;
     const messageId = message.message_id;
 
     if (!isAllowedUser(userId, env.ALLOWED_TELEGRAM_USER_IDS)) {
-        await sendTelegramText(env, chatId, "未授权。", messageId);
+        if (message.text?.startsWith("/start")) {
+            await sendTelegramText(env, chatId, "未授权。", messageId);
+        }
         return;
+    }
+
+    if (Math.random() < 0.05) {
+        await cleanupStaleRecords(env).catch((err) => console.warn("cleanup failed", safeError(err)));
     }
 
     if (message.text?.startsWith("/start")) {
@@ -176,11 +185,13 @@ async function queueAlbumMessage(message, env) {
 }
 
 async function processAlbum(env, groupKey) {
+    const now = Date.now();
+    const staleProcessingCutoff = now - 5 * 60 * 1000;
     const group = await env.DB.prepare(`
-    UPDATE album_groups SET status = 'processing'
-    WHERE group_key = ? AND status = 'collecting' AND updated_at <= ?
+    UPDATE album_groups SET status = 'processing', updated_at = ?
+    WHERE group_key = ? AND ((status = 'collecting' AND updated_at <= ?) OR (status = 'processing' AND updated_at <= ?))
     RETURNING *
-  `).bind(groupKey, Date.now() - getAlbumWaitSeconds(env) * 1000).first();
+  `).bind(now, groupKey, now - getAlbumWaitSeconds(env) * 1000, staleProcessingCutoff).first();
     if (!group) return;
 
     const rows = await env.DB.prepare(`
@@ -203,7 +214,10 @@ async function processAlbum(env, groupKey) {
     let output = images.length
         ? `上传完成：\n\n${images.map((image, index) => `${index + 1}.\n${toTelegramCodeBlock(toMarkdownImage(image.shortUrl, image.filename))}`).join("\n")}`
         : "这一组图片全部上传失败。";
-    if (errors.length) output += `\n\n失败：\n${errors.join("\n")}`;
+    if (errors.length) {
+        const formattedErrors = images.length ? errors.map(escapeHtml) : errors;
+        output += `\n\n失败：\n${formattedErrors.join("\n")}`;
+    }
 
     try {
         await sendTelegramLongText(env, group.chat_id, output, group.reply_to, images.length ? "HTML" : undefined);
@@ -477,9 +491,19 @@ function getUploadConcurrency(env) {
     return Math.min(requested, memoryLimit, 4);
 }
 
+async function cleanupStaleRecords(env) {
+    const now = Date.now();
+    await env.DB.batch([
+        env.DB.prepare("DELETE FROM processed_messages WHERE created_at < ?").bind(now - 7 * 86400 * 1000),
+        env.DB.prepare("DELETE FROM album_messages WHERE group_key IN (SELECT group_key FROM album_groups WHERE updated_at < ?)").bind(now - 3600 * 1000),
+        env.DB.prepare("DELETE FROM album_groups WHERE updated_at < ?").bind(now - 3600 * 1000),
+    ]);
+}
+
 function getRequestTimeoutMs(env) {
-    const value = Number(env.REQUEST_TIMEOUT_SECONDS || 60);
-    return (Number.isFinite(value) && value > 0 ? value : 60) * 1000;
+    const value = Number(env.REQUEST_TIMEOUT_SECONDS || 15);
+    const seconds = Number.isFinite(value) && value > 0 ? Math.min(value, 25) : 15;
+    return seconds * 1000;
 }
 
 function toMarkdownImage(url, filename = "image") {
@@ -531,10 +555,19 @@ async function fetchWithTimeout(url, options, timeoutMs) {
     }
 }
 
-function timingSafeEqual(left, right) {
-    if (!left || !right || left.length !== right.length) return false;
+const textEncoder = new TextEncoder();
+async function timingSafeEqual(left, right) {
+    if (typeof left !== "string" || typeof right !== "string" || !left || !right) return false;
+    const [aHash, bHash] = await Promise.all([
+        crypto.subtle.digest("SHA-256", textEncoder.encode(left)),
+        crypto.subtle.digest("SHA-256", textEncoder.encode(right)),
+    ]);
+    if (typeof crypto.subtle.timingSafeEqual === "function") {
+        return crypto.subtle.timingSafeEqual(aHash, bHash);
+    }
+    const a = new Uint8Array(aHash), b = new Uint8Array(bHash);
     let result = 0;
-    for (let index = 0; index < left.length; index++) result |= left.charCodeAt(index) ^ right.charCodeAt(index);
+    for (let index = 0; index < a.length; index++) result |= a[index] ^ b[index];
     return result === 0;
 }
 

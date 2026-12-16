@@ -6,6 +6,7 @@ main = "lskypro-telegram-worker.js"
 
 # Cloudflare Workers 兼容日期
 compatibility_date = "2026-08-19"
+keep_vars = true
 
 # 如果后续需要 Node.js 兼容能力，可以打开
 # compatibility_flags = ["nodejs_compat"]
@@ -18,7 +19,7 @@ database_name = "lsky-telegram-worker"
 database_id = "e5a1c753-525a-4876-8f74-da075554791c"
 
 [observability]
-enabled = false
+enabled = true
 head_sampling_rate = 1
 [observability.logs]
 enabled = true
@@ -26,7 +27,7 @@ head_sampling_rate = 1
 persist = true
 invocation_logs = true
 [observability.traces]
-enabled = false
+enabled = true
 persist = true
 head_sampling_rate = 1
 
@@ -41,4 +42,4 @@ MAX_UPLOAD_QUEUE_IMAGES = "100"
 ALBUM_WAIT_SECONDS = "2"
 UPLOAD_CONCURRENCY = "2"
 LOG_UPLOAD_TIMINGS = "true"
-REQUEST_TIMEOUT_SECONDS = "60"
+REQUEST_TIMEOUT_SECONDS = "15"

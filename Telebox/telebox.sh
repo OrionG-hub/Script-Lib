@@ -18,6 +18,14 @@ readonly BLUE='\033[0;34m'
 readonly NC='\033[0m'
 
 # 错误处理函数
+as_root() {
+    if [[ $EUID -eq 0 ]]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 handle_error() {
     echo -e "${RED}错误发生在第 $1 行${NC}"
     exit 1
@@ -35,11 +43,12 @@ cleanup_telebox() {
         pm2 delete telebox 2>/dev/null || true
     fi
 
-    # 2. 强制终止 TeleBox 相关进程
+    # 2. 强制终止 TeleBox 应用目录相关进程（排除当前脚本自身与父进程）
     echo -e "${BLUE}终止 TeleBox 相关进程...${NC}"
-    pkill -f "telebox" 2>/dev/null || true
-    pkill -f "npm.*start.*telebox" 2>/dev/null || true
-    pkill -f "node.*telebox" 2>/dev/null || true
+    local pid
+    while read -r pid; do
+        [[ -n "$pid" && "$pid" != "$$" && "$pid" != "$PPID" ]] && kill -TERM "$pid" 2>/dev/null || true
+    done < <(pgrep -f "$APP_DIR" 2>/dev/null || true)
 
     sleep 2
 
@@ -52,7 +61,7 @@ cleanup_telebox() {
 
     # 4. 清理 TeleBox 相关的缓存和配置文件
     echo -e "${BLUE}清理缓存和配置文件...${NC}"
-    rm -rf "/tmp/telebox"* "$HOME/.telebox"* "$HOME/telebox"* 2>/dev/null || true
+    rm -rf "$HOME/.telebox" 2>/dev/null || true
 
     echo -e "${GREEN}清理完成！${NC}"
     sleep 1
@@ -61,12 +70,12 @@ cleanup_telebox() {
 # 安装系统依赖
 install_dependencies() {
     echo -e "${BLUE}==== 更新系统并安装基础工具 ====${NC}"
-    sudo apt-get update
-    sudo apt-get install -y curl git build-essential
+    as_root apt-get update
+    as_root apt-get install -y curl git build-essential
 
     echo -e "${BLUE}==== 安装 Node.js ${NODE_VERSION}.x ====${NC}"
-    curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION}.x" | sudo -E bash -
-    sudo apt-get install -y nodejs
+    curl -fsSL "https://deb.nodesource.com/setup_${NODE_VERSION}.x" | as_root -E bash -
+    as_root apt-get install -y nodejs
 }
 
 # 设置 TeleBox 应用
@@ -117,7 +126,7 @@ configure_login() {
 setup_pm2() {
     echo -e "${BLUE}==== 安装并配置 PM2 ====${NC}"
     if ! command -v pm2 >/dev/null 2>&1; then
-        sudo npm install -g pm2
+        as_root npm install -g pm2
     fi
 
     # 创建日志目录
@@ -154,7 +163,8 @@ EOF
     pm2 save
 
     echo -e "${BLUE}==== 配置开机自启 ====${NC}"
-    pm2 startup systemd -u "$USER" --hp "$HOME" | grep "sudo" | bash || {
+    local run_user="${USER:-$(id -un)}"
+    as_root env PATH="$PATH" pm2 startup systemd -u "$run_user" --hp "$HOME" || {
         echo -e "${YELLOW}自动配置开机自启失败，请手动执行：pm2 startup${NC}"
     }
 }
