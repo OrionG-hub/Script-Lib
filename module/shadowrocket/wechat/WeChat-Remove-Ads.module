@@ -28,7 +28,7 @@ DOMAIN-KEYWORD,wxsnsdy,REJECT
 ^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgad(?:\?|$) data-type=text data="{\"base_resp\":{\"ret\":0,\"errmsg\":\"ok\"},\"advertisement_num\":0,\"advertisement_info\":[]}" header="Content-Type:application/json"
 
 [Script]
-微信公众号扩展去广告 = type=http-response, pattern=^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgext(?:\?|$), script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js, requires-body=true, timeout=5
+微信公众号扩展去广告 = type=http-response, pattern=^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgext(?:\?|$), script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js?v=9c115c46, requires-body=true, timeout=5
 
 [MITM]
 hostname = %APPEND% mp.weixin.qq.com

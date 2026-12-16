@@ -282,11 +282,11 @@ def main(argv: list[str]) -> int:
     if "$done" not in script_content or "$response" not in script_content:
         raise ValueError("Upstream JS sanity check failed: unexpected script content")
 
-    rendered = build_module(qx_content, kelee_content, args.script_url)
-    mod_changed = write_if_changed(args.output, rendered)
-    js_changed = write_if_changed(args.js_output, script_content)
+    from render_client_modules import stamp_script_urls, sync_derived_from_sgmodule
 
-    from render_client_modules import sync_derived_from_sgmodule
+    js_changed = write_if_changed(args.js_output, script_content)
+    rendered = stamp_script_urls(build_module(qx_content, kelee_content, args.script_url))
+    mod_changed = write_if_changed(args.output, rendered)
 
     derived = sync_derived_from_sgmodule(args.output)
     derived_msg = "".join(

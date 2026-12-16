@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -11,6 +12,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SURGE_MODULE_ROOT = REPO_ROOT / "module" / "surge"
+RAW_MASTER_PREFIX = "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/"
+SELF_JS_URL_RE = re.compile(
+    r"https://raw\.githubusercontent\.com/OrionG-hub/Script-Lib/refs/heads/master/[^\s,\"']+?\.js(?:\?v=[A-Za-z0-9._-]+)?"
+)
 
 AMAP_PROFILE_JS_URL = (
     "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/"
@@ -160,12 +165,41 @@ def strip_surge_rule_flags(rule: str) -> str:
     return rule
 
 
-def resolve_custom_mock_script(pattern: str) -> tuple[str, str] | None:
+def versioned_script_url(url: str, repo_root: Path = REPO_ROOT) -> str:
+    """Append ?v=<sha256[:8]> to self-hosted JS URLs when the target file exists."""
+    base_url = re.sub(r"\?v=[A-Za-z0-9._-]+$", "", url)
+    if not base_url.startswith(RAW_MASTER_PREFIX):
+        return url
+    rel_path = base_url.removeprefix(RAW_MASTER_PREFIX)
+    root_resolved = repo_root.resolve()
+    target = (root_resolved / rel_path).resolve()
+    try:
+        target.relative_to(root_resolved)
+    except ValueError:
+        return url
+    if not target.is_file():
+        return url
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()[:8]
+    return f"{base_url}?v={digest}"
+
+
+def stamp_script_urls(text: str, repo_root: Path = REPO_ROOT) -> str:
+    """Update all self-hosted JS URLs in text with content-hash ?v= parameters."""
+    return SELF_JS_URL_RE.sub(lambda m: versioned_script_url(m.group(0), repo_root), text)
+
+
+def stamp_sgmodule_script_versions(sgmodule_path: Path, repo_root: Path = REPO_ROOT) -> bool:
+    """Stamp self-hosted JS script-path URLs in a Surge .sgmodule file."""
+    content = sgmodule_path.read_text(encoding="utf-8")
+    return write_if_changed(sgmodule_path, stamp_script_urls(content, repo_root))
+
+
+def resolve_custom_mock_script(pattern: str, repo_root: Path = REPO_ROOT) -> tuple[str, str] | None:
     """Map non-{} Map Local patterns to self-hosted http-request short-circuit scripts."""
     if "task-platform" in pattern:
-        return "高德任务平台拦截", AMAP_PROFILE_JS_URL
+        return "高德任务平台拦截", versioned_script_url(AMAP_PROFILE_JS_URL, repo_root)
     if "getappmsgad" in pattern:
-        return "微信公众号文章广告拦截", WECHAT_AD_JS_URL
+        return "微信公众号文章广告拦截", versioned_script_url(WECHAT_AD_JS_URL, repo_root)
     return None
 
 
@@ -174,7 +208,12 @@ def yaml_str(val: str) -> str:
     return json.dumps(val, ensure_ascii=False)
 
 
-def render_loon(base_name: str, meta: dict[str, str], sections: dict[str, list[str]]) -> str:
+def render_loon(
+    base_name: str,
+    meta: dict[str, str],
+    sections: dict[str, list[str]],
+    repo_root: Path = REPO_ROOT,
+) -> str:
     """Render Loon .plugin content from parsed Surge module."""
     lines: list[str] = []
     for key in ("name", "desc", "author", "icon", "homepage", "openUrl"):
@@ -209,7 +248,7 @@ def render_loon(base_name: str, meta: dict[str, str], sections: dict[str, list[s
         if data == "{}":
             rewrites.append(f"{pattern} - reject-dict")
         else:
-            resolved = resolve_custom_mock_script(pattern)
+            resolved = resolve_custom_mock_script(pattern, repo_root)
             if resolved:
                 tag, url = resolved
                 extra_mock_scripts.append(
@@ -262,7 +301,12 @@ def render_loon(base_name: str, meta: dict[str, str], sections: dict[str, list[s
     return "\n".join(lines)
 
 
-def render_stash(base_name: str, meta: dict[str, str], sections: dict[str, list[str]]) -> str:
+def render_stash(
+    base_name: str,
+    meta: dict[str, str],
+    sections: dict[str, list[str]],
+    repo_root: Path = REPO_ROOT,
+) -> str:
     """Render Stash .stoverride (YAML) content from parsed Surge module."""
     lines: list[str] = []
     for key in ("name", "desc", "author", "category", "icon", "homepage", "openUrl", "date"):
@@ -310,7 +354,7 @@ def render_stash(base_name: str, meta: dict[str, str], sections: dict[str, list[
         if data == "{}":
             url_rewrites.append(f"{pattern} - reject-dict")
         else:
-            resolved = resolve_custom_mock_script(pattern)
+            resolved = resolve_custom_mock_script(pattern, repo_root)
             if resolved:
                 tag, url = resolved
                 pname = register_provider(tag, url)
@@ -454,6 +498,7 @@ def sync_derived_from_sgmodule(sgmodule_path: Path, repo_root: Path = REPO_ROOT)
     if len(rel.parts) != 2 or resolved.suffix != ".sgmodule":
         return {}
 
+    surge_changed = stamp_sgmodule_script_versions(resolved, repo_root)
     slug = rel.parts[0]
     base_name = resolved.stem
     meta, sections = parse_sgmodule(resolved.read_text(encoding="utf-8"))
@@ -461,11 +506,11 @@ def sync_derived_from_sgmodule(sgmodule_path: Path, repo_root: Path = REPO_ROOT)
     targets = {
         "loon": (
             repo_root / "module" / "loon" / slug / f"{base_name}.plugin",
-            render_loon(base_name, meta, sections),
+            render_loon(base_name, meta, sections, repo_root),
         ),
         "stash": (
             repo_root / "module" / "stash" / slug / f"{base_name}.stoverride",
-            render_stash(base_name, meta, sections),
+            render_stash(base_name, meta, sections, repo_root),
         ),
         "shadowrocket": (
             repo_root / "module" / "shadowrocket" / slug / f"{base_name}.module",
@@ -473,7 +518,9 @@ def sync_derived_from_sgmodule(sgmodule_path: Path, repo_root: Path = REPO_ROOT)
         ),
     }
 
-    return {client: write_if_changed(out_path, content) for client, (out_path, content) in targets.items()}
+    result = {"surge": surge_changed}
+    result.update({client: write_if_changed(out_path, content) for client, (out_path, content) in targets.items()})
+    return result
 
 
 def main(argv: list[str]) -> int:

@@ -362,14 +362,14 @@ def main(argv: list[str]) -> int:
         max_bytes=MAX_BYTES,
     )
 
-    upstream_assignments, upstream_deletes = parse_upstream_wechat_js(js_content)
-    rendered_module = build_module(mp_content, mini_content, args.script_url)
-    rendered_js = build_js(upstream_assignments, upstream_deletes)
+    from render_client_modules import stamp_script_urls, sync_derived_from_sgmodule
 
-    mod_changed = write_if_changed(args.output, rendered_module)
+    upstream_assignments, upstream_deletes = parse_upstream_wechat_js(js_content)
+    rendered_js = build_js(upstream_assignments, upstream_deletes)
     js_changed = write_if_changed(args.js_output, rendered_js)
 
-    from render_client_modules import sync_derived_from_sgmodule
+    rendered_module = stamp_script_urls(build_module(mp_content, mini_content, args.script_url))
+    mod_changed = write_if_changed(args.output, rendered_module)
 
     derived = sync_derived_from_sgmodule(args.output)
     derived_msg = "".join(

@@ -16,5 +16,5 @@ tiles:
 
 script-providers:
   "IPPure":
-    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js"
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js?v=23d4ca5f"
     interval: 86400

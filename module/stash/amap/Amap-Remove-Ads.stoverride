@@ -107,11 +107,11 @@ http:
 
 script-providers:
   "高德任务平台拦截":
-    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap-profile-clean.js"
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap-profile-clean.js?v=03a4ec7d"
     interval: 86400
   "amdc处理":
-    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amdc.js"
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amdc.js?v=197c0045"
     interval: 86400
   "底部tab栏角标":
-    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap.js"
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/amap/js/amap.js?v=936aaaf9"
     interval: 86400

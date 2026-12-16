@@ -17,5 +17,5 @@ http:
 
 script-providers:
   "Telegram 链接重定向":
-    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/js/Telegram302.js?v=2"
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/telegram/js/Telegram302.js?v=6d284c4b"
     interval: 86400

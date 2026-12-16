@@ -26,8 +26,8 @@ DOMAIN-KEYWORD,wxsnsdy,REJECT
 ^https?:\/\/mp\.weixin\.qq\.com\/mp\/(?:cps_product_info|jsmonitor|masonryfeed|relatedarticle|ad_report|appmsg_ad|searchkeywordreport|relatedsearchword)(?:\?|$) - reject-dict
 
 [Script]
-http-request ^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgad(?:\?|$) script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js, timeout=5, tag=微信公众号文章广告拦截
-http-response ^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgext(?:\?|$) script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js, requires-body=true, timeout=5, tag=微信公众号扩展去广告
+http-request ^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgad(?:\?|$) script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js?v=9c115c46, timeout=5, tag=微信公众号文章广告拦截
+http-response ^https?:\/\/mp\.weixin\.qq\.com\/mp\/getappmsgext(?:\?|$) script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js?v=9c115c46, requires-body=true, timeout=5, tag=微信公众号扩展去广告
 
 [MITM]
 hostname = mp.weixin.qq.com

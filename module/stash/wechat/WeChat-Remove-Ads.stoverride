@@ -40,5 +40,5 @@ http:
 
 script-providers:
   "微信公众号文章广告拦截":
-    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js"
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/wechat/js/wechat-ad.js?v=9c115c46"
     interval: 86400

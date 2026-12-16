@@ -11,4 +11,4 @@ TIMEOUT = input, "8", tag = 超时秒数, desc = 请求超时秒数（默认 8�
 SHOW_TIMEZONE = switch, false, tag = 显示时区, desc = 是否显示 IP 所在时区
 
 [Script]
-generic script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js, timeout=15, tag=IPPure 纯净度检测, img-url=checkmark.shield.fill.system, argument=[{TITLE},{TIMEOUT},{SHOW_TIMEZONE}]
+generic script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/surge/ippure/js/ippure.js?v=23d4ca5f, timeout=15, tag=IPPure 纯净度检测, img-url=checkmark.shield.fill.system, argument=[{TITLE},{TIMEOUT},{SHOW_TIMEZONE}]
