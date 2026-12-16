@@ -18,10 +18,12 @@
 │   └── Sakura-EmbyIcon/
 ├── module/
 │   ├── README.md
-│   ├── surge/
-│   ├── loon/
-│   ├── stash/
-│   └── shadowrocket/
+│   ├── amap/
+│   ├── google/
+│   ├── ippure/
+│   ├── ireloc/
+│   ├── telegram/
+│   └── wechat/
 ├── rule/wechat/
 │   ├── README.md
 │   ├── WeChat.list
@@ -40,10 +42,10 @@
 
 | 路径 | 用途 | 适用环境 |
 | --- | --- | --- |
-| `module/surge/` | Surge 模块（`.sgmodule`，高德/微信每日自动同步） | Surge / Egern |
-| `module/loon/` | Loon 插件（`.plugin`，与 Surge 同步生成） | Loon |
-| `module/stash/` | Stash 覆写（`.stoverride`，与 Surge 同步生成） | Stash |
-| `module/shadowrocket/` | Shadowrocket 模块（`.module`，与 Surge 同步生成） | Shadowrocket |
+| `module/<模块>/surge/` | Surge 模块（`.sgmodule`，高德/微信每日自动同步） | Surge / Egern |
+| `module/<模块>/loon/` | Loon 插件（`.plugin`，与 Surge 同步生成） | Loon |
+| `module/<模块>/stash/` | Stash 覆写（`.stoverride`，与 Surge 同步生成） | Stash |
+| `module/<模块>/shadowrocket/` | Shadowrocket 模块（`.module`，与 Surge 同步生成） | Shadowrocket |
 | `rule/wechat/` | 微信与海外 WeChat 直连规则集（`WeChat.list` / `WeChat-IP.list`，每日同步上游） | Surge / Loon / Clash / Stash / Egern / Shadowrocket |
 | `substore/rename.js` | Sub-Store 节点批量重命名脚本 | Sub-Store |
 | `icons/Sakura-EmbyIcon/` | Emby 透明图标库与索引（每日同步上游） | Emby / 代理客户端 |

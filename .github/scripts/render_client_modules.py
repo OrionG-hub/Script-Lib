@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SURGE_MODULE_ROOT = REPO_ROOT / "module" / "surge"
+MODULE_ROOT = REPO_ROOT / "module"
 RAW_MASTER_PREFIX = "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/"
 SELF_JS_URL_RE = re.compile(
     r"https://raw\.githubusercontent\.com/OrionG-hub/Script-Lib/refs/heads/master/[^\s,\"']+?\.js(?:\?v=[A-Za-z0-9._-]+)?"
@@ -19,11 +19,11 @@ SELF_JS_URL_RE = re.compile(
 
 AMAP_PROFILE_JS_URL = (
     "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/"
-    "module/surge/amap/js/amap-profile-clean.js"
+    "module/amap/surge/js/amap-profile-clean.js"
 )
 WECHAT_AD_JS_URL = (
     "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/"
-    "module/surge/wechat/js/wechat-ad.js"
+    "module/wechat/surge/js/wechat-ad.js"
 )
 
 LOON_ARGUMENTS: dict[str, list[str]] = {
@@ -489,13 +489,13 @@ def render_shadowrocket(meta: dict[str, str], sections: dict[str, list[str]]) ->
 def sync_derived_from_sgmodule(sgmodule_path: Path, repo_root: Path = REPO_ROOT) -> dict[str, bool]:
     """Generate Loon, Stash, and Shadowrocket modules for a Surge .sgmodule."""
     resolved = sgmodule_path.resolve()
-    surge_root = (repo_root / "module" / "surge").resolve()
+    module_root = (repo_root / "module").resolve()
     try:
-        rel = resolved.relative_to(surge_root)
+        rel = resolved.relative_to(module_root)
     except ValueError:
         return {}
 
-    if len(rel.parts) != 2 or resolved.suffix != ".sgmodule":
+    if len(rel.parts) != 3 or rel.parts[1] != "surge" or resolved.suffix != ".sgmodule":
         return {}
 
     surge_changed = stamp_sgmodule_script_versions(resolved, repo_root)
@@ -505,15 +505,15 @@ def sync_derived_from_sgmodule(sgmodule_path: Path, repo_root: Path = REPO_ROOT)
 
     targets = {
         "loon": (
-            repo_root / "module" / "loon" / slug / f"{base_name}.plugin",
+            repo_root / "module" / slug / "loon" / f"{base_name}.plugin",
             render_loon(base_name, meta, sections, repo_root),
         ),
         "stash": (
-            repo_root / "module" / "stash" / slug / f"{base_name}.stoverride",
+            repo_root / "module" / slug / "stash" / f"{base_name}.stoverride",
             render_stash(base_name, meta, sections, repo_root),
         ),
         "shadowrocket": (
-            repo_root / "module" / "shadowrocket" / slug / f"{base_name}.module",
+            repo_root / "module" / slug / "shadowrocket" / f"{base_name}.module",
             render_shadowrocket(meta, sections),
         ),
     }
@@ -528,7 +528,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("sgmodules", nargs="*", type=Path, help="Optional specific .sgmodule paths.")
     args = parser.parse_args(argv)
 
-    paths = args.sgmodules if args.sgmodules else sorted(SURGE_MODULE_ROOT.glob("*/*.sgmodule"))
+    paths = args.sgmodules if args.sgmodules else sorted(MODULE_ROOT.glob("*/surge/*.sgmodule"))
     for p in paths:
         res = sync_derived_from_sgmodule(p)
         status = ", ".join(f"{k}={'updated' if v else 'unchanged'}" for k, v in res.items())
