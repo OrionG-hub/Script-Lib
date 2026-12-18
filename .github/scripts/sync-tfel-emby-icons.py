@@ -349,6 +349,7 @@ def mirror(
     index = {
         "name": "Sakura Emby 图标",
         "description": "合并 TFEL 图标与五芙临门 · Emby透明图标库（@xiyu）。",
+        "author": "Orion",
         "icons": tfel + invisible,
     }
     rendered = json.dumps(index, ensure_ascii=False, indent=4) + "\n"
