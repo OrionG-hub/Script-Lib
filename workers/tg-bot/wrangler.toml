@@ -1,4 +1,4 @@
-# Cloudflare/tg-bot/wrangler.toml
+# workers/tg-bot/wrangler.toml
 name = "tg-bot"
 main = "worker.js"
 compatibility_date = "2026-08-24"

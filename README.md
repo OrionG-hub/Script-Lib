@@ -1,19 +1,13 @@
 # Orion Script Lib
 
-个人常用脚本与代理资源集合，包含 Surge 模块、分流规则、Sub-Store 脚本、Emby 图标库、macOS Homebrew 升级维护、TeleBox 部署管理及 Cloudflare Worker 工具。
+个人常用脚本与代理资源集合，包含 Surge 模块、分流规则、Emby 图标库、TeleBox 部署管理及 Cloudflare Worker 工具。
 
 ## 目录结构
 
 ```text
 .
-├── Cloudflare/
-│   ├── shlink/
-│   ├── lskypro-bot/
-│   └── tg-bot/
-├── Homebrew/
-│   ├── README.md
-│   ├── brew-upgrade-manager-bootstrap.sh
-│   └── brew-upgrade-manager.sh
+├── docs/
+│   └── install.html
 ├── icons/
 │   └── Sakura-EmbyIcon/
 ├── module/
@@ -28,17 +22,21 @@
 │   ├── README.md
 │   ├── WeChat.list
 │   └── WeChat-IP.list
-├── substore/
-│   ├── README.md
-│   └── rename.js
-└── Telebox/
-    ├── README.md
-    ├── installTeleBox.sh
-    ├── telebox.sh
-    └── telebox-docker.sh
+├── scripts/
+│   └── telebox/
+│       ├── README.md
+│       ├── installTeleBox.sh
+│       ├── telebox.sh
+│       └── telebox-docker.sh
+└── workers/
+    ├── lskypro-bot/
+    ├── shlink/
+    └── tg-bot/
 ```
 
 ## 内容说明
+
+### 代理与订阅资源
 
 | 路径 | 用途 | 适用环境 |
 | --- | --- | --- |
@@ -47,54 +45,42 @@
 | `module/<模块>/stash/` | Stash 覆写（`.stoverride`，与 Surge 同步生成） | Stash |
 | `module/<模块>/shadowrocket/` | Shadowrocket 模块（`.module`，与 Surge 同步生成） | Shadowrocket |
 | `rule/wechat/` | 微信与海外 WeChat 直连规则集（`WeChat.list` / `WeChat-IP.list`，每日同步上游） | Surge / Loon / Clash / Stash / Egern / Shadowrocket |
-| `substore/rename.js` | Sub-Store 节点批量重命名脚本 | Sub-Store |
 | `icons/Sakura-EmbyIcon/` | Emby 透明图标库与索引（每日同步上游） | Emby / 代理客户端 |
-| `Homebrew/brew-upgrade-manager.sh` | 更新 Homebrew、执行 `brew doctor`、升级 Formulae 和 Casks、清理旧缓存 | macOS |
-| `Telebox/installTeleBox.sh` | TeleBox 多实例 PM2 管理脚本，支持安装/更新、账号切换、依赖重装、状态和日志 | Debian / Ubuntu |
-| `Telebox/telebox.sh` | TeleBox 单实例全新安装脚本，清理旧目录后使用 PM2 托管运行 | Debian / Ubuntu |
-| `Telebox/telebox-docker.sh` | TeleBox Docker Compose 菜单式管理脚本，支持安装、卸载、启停、重装、日志、备份、恢复 | Linux + Docker |
-| `Cloudflare/tg-bot/worker.js` | Telegram 双向客服 Bot 的 Cloudflare Worker 代码，使用 D1 存储配置、用户和消息状态 | Cloudflare Workers |
-| `Cloudflare/lskypro-bot/lskypro-telegram-worker.js` | Telegram 图片上传 Bot 的 Cloudflare Worker 代码，把图片上传到 Lsky Pro 并返回 Markdown 链接 | Cloudflare Workers |
-| `Cloudflare/shlink/src/index.js` | Telegram 短链 Bot 与 Gitea Raw 代理 | Cloudflare Workers |
+
+### Cloudflare Workers
+
+| 路径 | 用途 | 适用环境 |
+| --- | --- | --- |
+| `workers/tg-bot/worker.js` | Telegram 双向客服 Bot 的 Cloudflare Worker 代码，使用 D1 存储配置、用户和消息状态 | Cloudflare Workers |
+| `workers/lskypro-bot/lskypro-telegram-worker.js` | Telegram 图片上传 Bot 的 Cloudflare Worker 代码，把图片上传到 Lsky Pro 并返回 Markdown 链接 | Cloudflare Workers |
+| `workers/shlink/src/index.js` | Telegram 短链 Bot 与 Gitea Raw 代理 | Cloudflare Workers |
+
+### 服务器脚本
+
+| 路径 | 用途 | 适用环境 |
+| --- | --- | --- |
+| `scripts/telebox/installTeleBox.sh` | TeleBox 多实例 PM2 管理脚本，支持安装/更新、账号切换、依赖重装、状态和日志 | Debian / Ubuntu |
+| `scripts/telebox/telebox.sh` | TeleBox 单实例全新安装脚本，清理旧目录后使用 PM2 托管运行 | Debian / Ubuntu |
+| `scripts/telebox/telebox-docker.sh` | TeleBox Docker Compose 菜单式管理脚本，支持安装、卸载、启停、重装、日志、备份、恢复 | Linux + Docker |
 
 各目录的详细说明：
 
 - `module/README.md`
 - `rule/wechat/README.md`
-- `substore/README.md`
-- `Homebrew/README.md`
-- `Telebox/README.md`
-- `Cloudflare/shlink/README.md`
-- `Cloudflare/tg-bot/README.md`
-- `Cloudflare/lskypro-bot/README.md`
+- `scripts/telebox/README.md`
+- `workers/shlink/README.md`
+- `workers/tg-bot/README.md`
+- `workers/lskypro-bot/README.md`
 
 ## 快速使用
-
-### Homebrew 升级脚本
-
-```bash
-chmod +x Homebrew/brew-upgrade-manager.sh
-./Homebrew/brew-upgrade-manager.sh
-```
-
-如果终端宽度识别异常，可以手动指定宽度：
-
-```bash
-./Homebrew/brew-upgrade-manager.sh --width 130
-```
-
-注意：
-
-- 脚本内不包含明文 sudo 密码；配合 `Homebrew/brew-upgrade-manager-bootstrap.sh` 使用时，首次输入将加密保存至 macOS Keychain。
-- Cask 升级使用 Homebrew 原生 `brew upgrade --cask --greedy`，无需额外第三方 tap。
 
 ### TeleBox 直接部署
 
 推荐使用生产级脚本：
 
 ```bash
-chmod +x Telebox/telebox.sh
-./Telebox/telebox.sh
+chmod +x scripts/telebox/telebox.sh
+./scripts/telebox/telebox.sh
 ```
 
 脚本会执行：
@@ -117,8 +103,8 @@ pm2 stop telebox
 ### TeleBox Docker 部署
 
 ```bash
-chmod +x Telebox/telebox-docker.sh
-sudo ./Telebox/telebox-docker.sh
+chmod +x scripts/telebox/telebox-docker.sh
+sudo ./scripts/telebox/telebox-docker.sh
 ```
 
 脚本会进入交互式菜单，支持：
@@ -138,13 +124,13 @@ sudo ./Telebox/telebox-docker.sh
 Worker 代码位于：
 
 ```text
-Cloudflare/tg-bot/worker.js
+workers/tg-bot/worker.js
 ```
 
 更完整的部署说明见：
 
 ```text
-Cloudflare/tg-bot/README.md
+workers/tg-bot/README.md
 ```
 
 核心依赖：
@@ -174,13 +160,13 @@ Cloudflare/tg-bot/README.md
 Worker 代码位于：
 
 ```text
-Cloudflare/lskypro-bot/lskypro-telegram-worker.js
+workers/lskypro-bot/lskypro-telegram-worker.js
 ```
 
 更完整的部署说明见：
 
 ```text
-Cloudflare/lskypro-bot/README.md
+workers/lskypro-bot/README.md
 ```
 
 核心依赖：

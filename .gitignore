@@ -140,7 +140,7 @@ docker-compose.override.yml
 /.private-gitea-raw-worker.js
 
 # tg-bot 本地测试
-/Cloudflare/tg-bot/tests/
+/workers/tg-bot/tests/
 
 # Python 缓存
 __pycache__/

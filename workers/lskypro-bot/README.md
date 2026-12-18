@@ -16,7 +16,7 @@
 ## 文件
 
 ```text
-Cloudflare/lskypro-bot/
+workers/lskypro-bot/
 ├── README.md
 └── lskypro-telegram-worker.js
 ```

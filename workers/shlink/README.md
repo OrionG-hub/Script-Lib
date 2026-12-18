@@ -51,7 +51,7 @@ Gitea 原链接与对应的 Cloudflare Raw 代理链接会使用相同目标，�
 
    | 配置 | 值 |
    | --- | --- |
-   | 项目根目录 / Root directory | `Cloudflare/shlink` |
+   | 项目根目录 / Root directory | `workers/shlink` |
    | Worker 名称 | `shlink`，与 `wrangler.toml` 一致 |
    | 构建命令 | 留空；依赖由平台安装 |
    | 部署命令 | `npm run deploy` |
@@ -147,7 +147,7 @@ PY
 ## 本地开发与验证
 
 ```bash
-cd Cloudflare/shlink
+cd workers/shlink
 npm ci
 cp .dev.vars.example .dev.vars
 # 编辑 .dev.vars 后启动

@@ -1,4 +1,4 @@
-# Cloudflare/lskypro-bot/wrangler.toml
+# workers/lskypro-bot/wrangler.toml
 name = 'lsky-telegram-worker'
 
 # Worker 入口文件
