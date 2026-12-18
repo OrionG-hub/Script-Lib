@@ -203,6 +203,14 @@ def merge_body_rewrites(lines: list[str]) -> list[str]:
     return merged
 
 
+def sanitize_kelee_map_local_line(line: str) -> str | None:
+    """Strip usr-profile-fc/homeV2 from Kelee Map Local so V2 profile page isn't blanked."""
+    cleaned = line.replace("|usr-profile-fc\\/homeV2", "").replace("usr-profile-fc\\/homeV2|", "")
+    if "usr-profile-fc" in normalize_pattern(cleaned):
+        return None
+    return cleaned
+
+
 def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
     """Build merged Amap Surge .sgmodule without external kelee.one JS dependencies."""
     update_time, url_rewrites, qx_map_local, scripts = parse_qx_rewrite(qx_rewrite, script_url)
@@ -217,16 +225,19 @@ def build_module(qx_rewrite: str, kelee_surge: str, script_url: str) -> str:
         ],
     ])
     body_rewrites = merge_body_rewrites(kelee_sections.get("Body Rewrite", []))
-    extra_map_local = [
-        line
-        for line in kelee_sections.get("Map Local", [])
-        if not any(kw in normalize_pattern(line) for kw in KELEE_MAP_LOCAL_SKIP)
-    ]
+    extra_map_local: list[str] = []
+    for line in kelee_sections.get("Map Local", []):
+        if any(kw in normalize_pattern(line) for kw in KELEE_MAP_LOCAL_SKIP):
+            continue
+        sanitized = sanitize_kelee_map_local_line(line)
+        if sanitized is not None:
+            extra_map_local.append(sanitized)
 
     map_local = dedupe_keep_order([*qx_map_local, *extra_map_local, *ORION_EXTRA_MAP_LOCAL])
     all_scripts = [
         f"amdc处理 = type=http-request, pattern=^https?:\\/\\/amdc\\.m\\.taobao\\.com, script-path={AMDC_SCRIPT_RAW_URL}, timeout=5",
         *scripts,
+        f"我的页面V2 = type=http-response, pattern=^https?:\\/\\/.*\\.amap\\.com\\/ws\\/faas\\/amap-navigation\\/usr-profile-fc\\/homeV2, script-path={PROFILE_SCRIPT_RAW_URL}, requires-body=true",
     ]
     if not map_local or not scripts:
         raise ValueError(

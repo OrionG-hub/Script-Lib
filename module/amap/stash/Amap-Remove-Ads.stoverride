@@ -43,7 +43,7 @@ http:
     - >-
       ^https:\/\/m5\.amap\.com\/ws\/aos\/main\/page\/product\/list\? - reject-dict
     - >-
-      ^https:\/\/m5\.amap\.com\/ws\/faas\/amap-navigation\/(?:main-page-assets|main-page-location|ridewalk-end-fc|usr-profile-fc\/homeV2) - reject-dict
+      ^https:\/\/m5\.amap\.com\/ws\/faas\/amap-navigation\/(?:main-page-assets|main-page-location|ridewalk-end-fc) - reject-dict
     - >-
       ^https:\/\/sns\.amap\.com\/ws\/msgbox\/pull_mp\? - reject-dict
     - >-
@@ -104,10 +104,14 @@ http:
       name: "底部tab栏角标"
       type: response
       require-body: true
+    - match: "^https?:\\/\\/.*\\.amap\\.com\\/ws\\/faas\\/amap-navigation\\/usr-profile-fc\\/homeV2"
+      name: "高德任务平台拦截"
+      type: response
+      require-body: true
 
 script-providers:
   "高德任务平台拦截":
-    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=03a4ec7d"
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=437ffce2"
     interval: 86400
   "amdc处理":
     url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amdc.js?v=197c0045"

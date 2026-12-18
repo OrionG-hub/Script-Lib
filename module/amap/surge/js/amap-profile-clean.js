@@ -1,24 +1,64 @@
 /**
- * Clean AMap "我的" response: keep MyOrderCard only and strip promo/task/feed fields.
+ * Clean AMap "我的" response: strip promo/task/feed fields and cards without blanking the page.
  * @author Orion
  */
 const PROMO_KEYS = [
   "tipData",
-  "task",
-  "tasks",
-  "taskInfo",
   "darenTask",
-  "activity",
-  "activities",
-  "banner",
-  "banners",
-  "recommend",
+  "taskInfo",
+  "tasks",
   "feeds",
   "feedList",
   "guessLike",
   "guessYouLike",
-  "operation",
+  "banner",
+  "banners",
 ];
+
+const CORE_CARD_TYPE_RE =
+  /^(?:MyOrderCard|MineOrderCard|OrderCard|CommonTool|PopularTool|Tool|Service|MyService|Favorite|Collect|Footprint|Trip|Car|Vehicle|Asset|Wallet|Setting|Account|User|Profile|Mine|QuickEntry)/i;
+
+const PROMO_CARD_TYPE_RE =
+  /(?:^|_)(?:Ad|Ads|Banner|Task|Daren|Activity|Welfare|Promo|Marketing|Operation|Feed|Guess|Nearby|Mall|Shop|Coupon|Cash|Finance|Loan|Credit|Insurance|Game|Live|Signin|Checkin|Discover|RedPacket|PopularActivity)(?:Card|Module|Banner|List|Feed)?$/i;
+
+const PROMO_TEXT_RE =
+  /达人任务|task-platform|环游记|天天领现金|领现金|打车券|猜你喜欢|任务中心|做任务|成长值|福利中心|免费奶茶|长征|借钱|信用卡|办卡|贷款|保险|签到领|抽奖|红包雨/i;
+
+function isPromoObject(value) {
+  return Boolean(value && typeof value === "object" && PROMO_TEXT_RE.test(JSON.stringify(value)));
+}
+
+function cleanNestedArrays(node) {
+  if (!node || typeof node !== "object") {
+    return { hadArray: false, hasRemaining: false, modified: false };
+  }
+
+  let hadArray = false;
+  let hasRemaining = false;
+  let modified = false;
+
+  for (const key of Object.keys(node)) {
+    const val = node[key];
+    if (Array.isArray(val) && val.length > 0) {
+      hadArray = true;
+      const filtered = val.filter((entry) => !isPromoObject(entry));
+      if (filtered.length !== val.length) {
+        node[key] = filtered;
+        modified = true;
+      }
+      if (filtered.length > 0) {
+        hasRemaining = true;
+      }
+    } else if (val && typeof val === "object" && !Array.isArray(val)) {
+      const sub = cleanNestedArrays(val);
+      if (sub.hadArray) hadArray = true;
+      if (sub.hasRemaining) hasRemaining = true;
+      if (sub.modified) modified = true;
+    }
+  }
+
+  return { hadArray, hasRemaining, modified };
+}
 
 if (
   typeof $response === "undefined" &&
@@ -49,12 +89,41 @@ if (
             changed = true;
           }
         }
+
         if (data.cardList && typeof data.cardList === "object") {
-          const values = Array.isArray(data.cardList) ? data.cardList : Object.values(data.cardList);
-          const kept = values.filter(
-            (card) => card && typeof card === "object" && card.dataType === "MyOrderCard"
-          );
-          if (!Array.isArray(data.cardList) || kept.length !== data.cardList.length) {
+          const isArr = Array.isArray(data.cardList);
+          const values = isArr ? data.cardList : Object.values(data.cardList);
+          const kept = [];
+          let cardModified = false;
+
+          for (const card of values) {
+            if (!card || typeof card !== "object") {
+              cardModified = true;
+              continue;
+            }
+            const dt = typeof card.dataType === "string" ? card.dataType : "";
+            if (CORE_CARD_TYPE_RE.test(dt)) {
+              kept.push(card);
+              continue;
+            }
+            if (PROMO_CARD_TYPE_RE.test(dt)) {
+              cardModified = true;
+              continue;
+            }
+            const stats = cleanNestedArrays(card);
+            if (stats.modified) {
+              cardModified = true;
+            }
+            if ((stats.hadArray && !stats.hasRemaining) || (!stats.hadArray && isPromoObject(card))) {
+              cardModified = true;
+              continue;
+            }
+            kept.push(card);
+          }
+
+          if (values.length > 0 && kept.length === 0) {
+            // Safeguard: never blank out cardList when all cards would be dropped.
+          } else if (!isArr || kept.length !== values.length || cardModified) {
             data.cardList = kept;
             changed = true;
           }
