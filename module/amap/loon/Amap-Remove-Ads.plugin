@@ -36,7 +36,7 @@ DOMAIN,free-aos-cdn-image.amap.com,REJECT
 ^https?:\/\/.*\.amap\.com\/ws\/info_bff\/contentFeed - reject-dict
 
 [Script]
-http-request ^https?:\/\/.*\.amap\.com\/ws\/faas\/amap-navigation\/task-platform\/ script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=437ffce2, timeout=5, tag=高德任务平台拦截
+http-request ^https?:\/\/.*\.amap\.com\/ws\/faas\/amap-navigation\/task-platform\/ script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=f476e77c, timeout=5, tag=高德任务平台拦截
 http-request ^https?:\/\/amdc\.m\.taobao\.com script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amdc.js?v=197c0045, timeout=5, tag=amdc处理
 http-response ^https?:\/\/.*\.amap\.com\/ws\/message\/notice\/list script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true, tag=底部tab栏角标
 http-response ^https?:\/\/.*\.amap\.com\/ws\/shield\/frogserver\/aocs\/updatable script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true, tag=首页右中广告
@@ -45,9 +45,9 @@ http-response ^https?:\/\/.*\.amap\.com\/ws\/promotion-web\/resource script-path
 http-response ^https?:\/\/.*\.amap\.com\/ws\/faas\/amap-navigation\/main-page script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true, tag=首页底部处理
 http-response ^https?:\/\/.*\.amap\.com\/ws\/valueadded\/alimama\/splash_screen script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true, tag=开屏广告
 http-response ^https?:\/\/.*\.amap\.com\/ws\/msgbox\/pull script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true, tag=首页顶部推广
-http-response ^https?:\/\/.*\.amap\.com\/ws\/shield\/dsp\/profile\/index\/nodefaas script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=437ffce2, requires-body=true, tag=我的页面
+http-response ^https?:\/\/.*\.amap\.com\/ws\/shield\/dsp\/profile\/index\/nodefaas script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=f476e77c, requires-body=true, tag=我的页面
 http-response ^https?:\/\/.*\.amap\.com\/ws\/shield\/search\/new_hotword script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true, tag=搜索框热词
-http-response ^https?:\/\/.*\.amap\.com\/ws\/faas\/amap-navigation\/usr-profile-fc\/homeV2 script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=437ffce2, requires-body=true, tag=我的页面V2
+http-response ^https?:\/\/.*\.amap\.com\/ws\/faas\/amap-navigation\/usr-profile-fc\/homeV2 script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=f476e77c, requires-body=true, tag=我的页面V2
 
 [MITM]
 hostname = *.amap.com, amdc.m.taobao.com

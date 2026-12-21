@@ -48,9 +48,9 @@ amdc处理 = type=http-request, pattern=^https?:\/\/amdc\.m\.taobao\.com, script
 首页底部处理 = type=http-response, pattern=^https?:\/\/.*\.amap\.com\/ws\/faas\/amap-navigation\/main-page, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true
 开屏广告 = type=http-response, pattern=^https?:\/\/.*\.amap\.com\/ws\/valueadded\/alimama\/splash_screen, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true
 首页顶部推广 = type=http-response, pattern=^https?:\/\/.*\.amap\.com\/ws\/msgbox\/pull, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true
-我的页面 = type=http-response, pattern=^https?:\/\/.*\.amap\.com\/ws\/shield\/dsp\/profile\/index\/nodefaas, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=437ffce2, requires-body=true
+我的页面 = type=http-response, pattern=^https?:\/\/.*\.amap\.com\/ws\/shield\/dsp\/profile\/index\/nodefaas, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=f476e77c, requires-body=true
 搜索框热词 = type=http-response, pattern=^https?:\/\/.*\.amap\.com\/ws\/shield\/search\/new_hotword, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap.js?v=936aaaf9, requires-body=true
-我的页面V2 = type=http-response, pattern=^https?:\/\/.*\.amap\.com\/ws\/faas\/amap-navigation\/usr-profile-fc\/homeV2, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=437ffce2, requires-body=true
+我的页面V2 = type=http-response, pattern=^https?:\/\/.*\.amap\.com\/ws\/faas\/amap-navigation\/usr-profile-fc\/homeV2, script-path=https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=f476e77c, requires-body=true
 
 [MITM]
 hostname = %APPEND% *.amap.com, amdc.m.taobao.com

@@ -111,7 +111,7 @@ http:
 
 script-providers:
   "高德任务平台拦截":
-    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=437ffce2"
+    url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amap-profile-clean.js?v=f476e77c"
     interval: 86400
   "amdc处理":
     url: "https://raw.githubusercontent.com/OrionG-hub/Script-Lib/refs/heads/master/module/amap/surge/js/amdc.js?v=197c0045"
