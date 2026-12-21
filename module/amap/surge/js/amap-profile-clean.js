@@ -24,8 +24,34 @@ const PROMO_CARD_TYPE_RE =
 const PROMO_TEXT_RE =
   /达人任务|task-platform|环游记|天天领现金|领现金|打车券|猜你喜欢|任务中心|做任务|成长值|福利中心|免费奶茶|长征|借钱|信用卡|办卡|贷款|保险|签到领|抽奖|红包雨/i;
 
+function containsPromoText(value) {
+  if (typeof value === "string") {
+    return PROMO_TEXT_RE.test(value);
+  }
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (containsPromoText(value[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const key in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) {
+      continue;
+    }
+    if (PROMO_TEXT_RE.test(key) || containsPromoText(value[key])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isPromoObject(value) {
-  return Boolean(value && typeof value === "object" && PROMO_TEXT_RE.test(JSON.stringify(value)));
+  return Boolean(value && typeof value === "object" && containsPromoText(value));
 }
 
 function cleanNestedArrays(node) {

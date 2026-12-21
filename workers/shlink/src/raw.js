@@ -10,29 +10,69 @@ export function giteaHeaders(env, authenticated) {
     if (authenticated) headers.Authorization = `token ${env.GITEA_TOKEN}`;
     return headers;
 }
-// Permissions are queried on every request, including before cache hits. A public
-// repository becoming private must not remain accessible through stale metadata.
+const DEFAULT_REPO_INFO_TTL_SECONDS = 60;
+const MAX_REPO_INFO_TTL_SECONDS = 300;
+const repositoryInfoCache = new Map();
+const repositoryInfoInflight = new Map();
+
+function getRepoInfoTtlMs(env) {
+    if (env.REPOSITORY_INFO_TTL === undefined || env.REPOSITORY_INFO_TTL === '') {
+        return DEFAULT_REPO_INFO_TTL_SECONDS * 1000;
+    }
+    const parsed = Number(env.REPOSITORY_INFO_TTL);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+        return DEFAULT_REPO_INFO_TTL_SECONDS * 1000;
+    }
+    return Math.min(parsed, MAX_REPO_INFO_TTL_SECONDS) * 1000;
+}
+
+// Repository metadata is cached per isolate with a short TTL (default 60s, configurable
+// via REPOSITORY_INFO_TTL; 0 disables caching) and concurrent misses are deduplicated.
 export async function repositoryInfo(cfg, repo, env) {
     allowed(cfg, repo);
-    const url = apiRoot(cfg, repo);
     const knownPrivate = cfg.privateRepos?.has(repo) ?? false;
     if (knownPrivate && !env.GITEA_TOKEN) throw new HttpError('GITEA_TOKEN is required.', 502);
-    let authenticated = knownPrivate;
-    let response = await upstream(url, { headers: giteaHeaders(env, authenticated) });
-    if (!authenticated && [401, 403, 404].includes(response.status) && env.GITEA_TOKEN) {
-        await response.body?.cancel();
-        authenticated = true;
-        response = await upstream(url, { headers: giteaHeaders(env, true) });
+    const cacheKey = `${cfg.base}\u0000${cfg.owner}\u0000${repo}\u0000${knownPrivate ? 1 : 0}`;
+    const ttlMs = getRepoInfoTtlMs(env);
+    if (ttlMs > 0) {
+        const cached = repositoryInfoCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            if (cached.value.requiresAuth && !env.GITEA_TOKEN) throw new HttpError('GITEA_TOKEN is required.', 502);
+            return cached.value;
+        }
+        if (cached) repositoryInfoCache.delete(cacheKey);
     }
-    if (!response.ok) {
-        await response.body?.cancel();
-        throw new HttpError(response.status === 404 ? 'Repository not found or inaccessible.' : 'Gitea repository lookup failed. Check GITEA_TOKEN.', response.status === 404 ? 404 : 502);
+    const inflightKey = `${cacheKey}\u0000${env.GITEA_TOKEN ? 1 : 0}`;
+    if (ttlMs > 0 && repositoryInfoInflight.has(inflightKey)) {
+        return await repositoryInfoInflight.get(inflightKey);
     }
-    const data = await readJson(response, 'Gitea');
-    if (typeof data?.default_branch !== 'string' || !data.default_branch) throw new HttpError('Gitea repository has no default branch.', 502);
-    const requiresAuth = authenticated || data.private === true;
-    if (requiresAuth && !env.GITEA_TOKEN) throw new HttpError('GITEA_TOKEN is required.', 502);
-    return { defaultBranch: data.default_branch, requiresAuth };
+    const lookup = (async () => {
+        const url = apiRoot(cfg, repo);
+        let authenticated = knownPrivate;
+        let response = await upstream(url, { headers: giteaHeaders(env, authenticated) });
+        if (!authenticated && [401, 403, 404].includes(response.status) && env.GITEA_TOKEN) {
+            await response.body?.cancel();
+            authenticated = true;
+            response = await upstream(url, { headers: giteaHeaders(env, true) });
+        }
+        if (!response.ok) {
+            await response.body?.cancel();
+            throw new HttpError(response.status === 404 ? 'Repository not found or inaccessible.' : 'Gitea repository lookup failed. Check GITEA_TOKEN.', response.status === 404 ? 404 : 502);
+        }
+        const data = await readJson(response, 'Gitea');
+        if (typeof data?.default_branch !== 'string' || !data.default_branch) throw new HttpError('Gitea repository has no default branch.', 502);
+        const requiresAuth = authenticated || data.private === true;
+        if (requiresAuth && !env.GITEA_TOKEN) throw new HttpError('GITEA_TOKEN is required.', 502);
+        const info = { defaultBranch: data.default_branch, requiresAuth };
+        if (ttlMs > 0) {
+            repositoryInfoCache.set(cacheKey, { value: info, expiresAt: Date.now() + ttlMs });
+        }
+        return info;
+    })().finally(() => {
+        repositoryInfoInflight.delete(inflightKey);
+    });
+    if (ttlMs > 0) repositoryInfoInflight.set(inflightKey, lookup);
+    return await lookup;
 }
 function etagMatches(ifNoneMatch, etag) {
     if (!ifNoneMatch || !etag) return false;

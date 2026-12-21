@@ -10,7 +10,8 @@ const DEFAULT_MAX_FILE_MB = 25;
 const DEFAULT_MAX_UPLOAD_QUEUE_IMAGES = 100;
 
 const DEFAULT_ALBUM_WAIT_SECONDS = 2;
-const DEFAULT_UPLOAD_CONCURRENCY = 2;
+const DEFAULT_UPLOAD_CONCURRENCY = 4;
+const MAX_UPLOAD_CONCURRENCY = 6;
 const UPLOAD_BUFFER_BUDGET_MB = 50;
 
 // Shlink 自定义短码长度：5 位 Base62，例如 aB7xQ
@@ -199,15 +200,31 @@ async function processAlbum(env, groupKey) {
     WHERE group_key = ? ORDER BY message_id ASC
   `).bind(groupKey).all();
 
-    const results = await mapWithConcurrency(rows.results, getUploadConcurrency(env), async (row, index) => {
+    const maxBytes = getMaxFileMb(env) * 1024 * 1024;
+    const items = rows.results.map((row) => {
         try {
             const message = JSON.parse(row.payload);
-            return { image: await uploadAndShorten(env, message) };
+            return { message, estimatedBytes: estimateMessageBytes(message, maxBytes) };
         } catch (error) {
-            console.error("album upload failed", { groupKey, index, error: safeError(error) });
-            return { error: `${index + 1}. ${userFacingError(error)}` };
+            return { parseError: error, estimatedBytes: maxBytes };
         }
     });
+
+    const results = await mapWithBudget(
+        items,
+        getUploadConcurrency(env),
+        UPLOAD_BUFFER_BUDGET_MB * 1024 * 1024,
+        (item) => item.estimatedBytes,
+        async (item, index) => {
+            try {
+                if (item.parseError) throw item.parseError;
+                return { image: await uploadAndShorten(env, item.message) };
+            } catch (error) {
+                console.error("album upload failed", { groupKey, index, error: safeError(error) });
+                return { error: `${index + 1}. ${userFacingError(error)}` };
+            }
+        }
+    );
     const images = results.filter((result) => result.image).map((result) => result.image);
     const errors = results.filter((result) => result.error).map((result) => result.error);
 
@@ -236,16 +253,62 @@ async function claimMessage(env, messageKey) {
     return result.meta?.changes === 1;
 }
 
-async function mapWithConcurrency(items, concurrency, callback) {
+function estimateMessageBytes(message, maxBytes) {
+    const size = message?.photo?.length
+        ? message.photo.at(-1)?.file_size
+        : message?.document?.file_size;
+    return Number.isFinite(size) && size > 0 ? Math.min(size, maxBytes) : maxBytes;
+}
+
+function mapWithBudget(items, maxConcurrency, budgetBytes, getCostBytes, callback) {
+    if (!items.length) return Promise.resolve([]);
     const results = new Array(items.length);
-    let nextIndex = 0;
-    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-        while (nextIndex < items.length) {
-            const index = nextIndex++;
-            results[index] = await callback(items[index], index);
-        }
-    }));
-    return results;
+    const pending = items.map((_, index) => index);
+    let activeCount = 0;
+    let activeBytes = 0;
+    let completed = 0;
+    let failed = false;
+
+    return new Promise((resolve, reject) => {
+        const launch = () => {
+            if (failed) return;
+            while (activeCount < maxConcurrency && pending.length > 0) {
+                let pickPos = -1;
+                if (activeCount === 0) {
+                    pickPos = 0;
+                } else {
+                    for (let i = 0; i < pending.length; i++) {
+                        if (activeBytes + getCostBytes(items[pending[i]]) <= budgetBytes) {
+                            pickPos = i;
+                            break;
+                        }
+                    }
+                }
+                if (pickPos === -1) break;
+                const [index] = pending.splice(pickPos, 1);
+                const cost = getCostBytes(items[index]);
+                activeCount++;
+                activeBytes += cost;
+                Promise.resolve()
+                    .then(() => callback(items[index], index))
+                    .then((value) => {
+                        results[index] = value;
+                        activeCount--;
+                        activeBytes -= cost;
+                        completed++;
+                        if (completed === items.length) {
+                            resolve(results);
+                        } else {
+                            launch();
+                        }
+                    }, (error) => {
+                        failed = true;
+                        reject(error);
+                    });
+            }
+        };
+        launch();
+    });
 }
 
 async function uploadAndShorten(env, message) {
@@ -487,8 +550,7 @@ function getAlbumWaitSeconds(env) {
 function getUploadConcurrency(env) {
     const value = Number(env.UPLOAD_CONCURRENCY || DEFAULT_UPLOAD_CONCURRENCY);
     const requested = Number.isFinite(value) && value >= 1 ? Math.floor(value) : DEFAULT_UPLOAD_CONCURRENCY;
-    const memoryLimit = Math.max(1, Math.floor(UPLOAD_BUFFER_BUDGET_MB / getMaxFileMb(env)));
-    return Math.min(requested, memoryLimit, 4);
+    return Math.min(requested, MAX_UPLOAD_CONCURRENCY);
 }
 
 async function cleanupStaleRecords(env) {

@@ -71,6 +71,7 @@ Gitea 原链接与对应的 Cloudflare Raw 代理链接会使用相同目标，�
 | `GITEA_OWNER` | 仓库所有者，只暴露一个用户或组织 |
 | `ALLOWED_REPOSITORIES` | JSON 数组，例如 `["configs","scripts"]`，精确匹配 |
 | `PRIVATE_REPOSITORIES` | （可选）已知私库 JSON 数组；命中的仓库跳过匿名试探，直接使用 `GITEA_TOKEN` 查询以减少一次 RTT |
+| `REPOSITORY_INFO_TTL` | （可选）仓库元信息实例缓存 TTL（秒），默认 `60`，上限 `300`，设为 `0` 禁用缓存 |
 | `RAW_BASE_URL` | `https://raw.example.com`，不带路径或查询参数，必须指向这个 Worker |
 | `ALLOWED_TELEGRAM_USER_IDS` | `123456789,987654321`，Telegram 数字用户 ID，非用户名 |
 | `SHLINK_API_URL` | `https://go.example.com`，Shlink 根地址，支持安装子路径 |
@@ -139,7 +140,7 @@ PY
 
 - 默认每次 Raw 请求先匿名查询仓库信息，仅匿名无法访问时才尝试 Gitea Token；配置了 `PRIVATE_REPOSITORIES` 的仓库则直接带 Token 查询以减少一次 RTT。
 - 公共文件缓存 60 秒（支持 `GET` 与 `HEAD` 命中），按上游实例、所有者、仓库、完整文件路径与 ref 隔离；支持 `If-None-Match` / `If-Modified-Since` 条件请求返回 `304`。
-- 每次命中公共缓存前重新检查仓库访问权限；私库不使用公共缓存，返回 `private, no-store`。
+- 仓库元信息（是否私有、默认分支）在 Worker 实例内按短 TTL 缓存（默认 60 秒，可通过 `REPOSITORY_INFO_TTL` 调整，`0` 禁用），并对并发冷请求去重；私库仍每次校验 `TOKEN` 且不使用公共缓存，返回 `private, no-store`。
 - Range 请求透传并绕过缓存；HEAD 不返回正文。不会转发客户端 Authorization 给 Gitea。
 - 默认公开 CORS，私库仍受 Token 保护。
 - 同一个 TOKEN 可访问白名单内全部私库，不提供每个文件独立权限。
