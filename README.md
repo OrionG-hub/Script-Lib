@@ -18,10 +18,19 @@
 │   ├── ireloc/
 │   ├── telegram/
 │   └── wechat/
-├── rule/wechat/
-│   ├── README.md
-│   ├── WeChat.list
-│   └── WeChat-IP.list
+├── rule/
+│   ├── ai/
+│   │   ├── README.md
+│   │   ├── Muse.list
+│   │   ├── Gemini.list
+│   │   ├── ChatGPT.list
+│   │   ├── ChatGPT-IP.list
+│   │   ├── Claude.list
+│   │   └── Claude-IP.list
+│   └── wechat/
+│       ├── README.md
+│       ├── WeChat.list
+│       └── WeChat-IP.list
 ├── scripts/
 │   └── telebox/
 │       ├── README.md
@@ -44,6 +53,7 @@
 | `module/<模块>/loon/` | Loon 插件（`.plugin`，与 Surge 同步生成） | Loon |
 | `module/<模块>/stash/` | Stash 覆写（`.stoverride`，与 Surge 同步生成） | Stash |
 | `module/<模块>/shadowrocket/` | Shadowrocket 模块（`.module`，与 Surge 同步生成） | Shadowrocket |
+| `rule/ai/` | 四款 AI（Muse / Gemini / ChatGPT / Claude）域名与 IP/ASN 分流规则集（每日同步多上游） | Surge / Loon / Clash / Stash / Egern / Shadowrocket |
 | `rule/wechat/` | 微信与海外 WeChat 直连规则集（`WeChat.list` / `WeChat-IP.list`，每日同步上游） | Surge / Loon / Clash / Stash / Egern / Shadowrocket |
 | `icons/Sakura-EmbyIcon/` | Emby 透明图标库与索引（每日同步上游） | Emby / 代理客户端 |
 
@@ -66,6 +76,7 @@
 各目录的详细说明：
 
 - `module/README.md`
+- `rule/ai/README.md`
 - `rule/wechat/README.md`
 - `scripts/telebox/README.md`
 - `workers/shlink/README.md`

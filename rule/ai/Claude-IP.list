@@ -1,0 +1,12 @@
+# NAME: Claude-IP
+# DESC: Anthropic 官方 AS399358 IPv4/IPv6 与 ASN 规则集（自动合并重叠网段，统一带 no-resolve）
+# REPO: https://github.com/OrionG-hub/Script-Lib
+# IP-CIDR: 2
+# IP-CIDR6: 1
+# IP-ASN: 1
+# TOTAL: 4
+
+IP-CIDR,153.61.224.0/22,no-resolve
+IP-CIDR,160.79.104.0/21,no-resolve
+IP-CIDR6,2607:6bc0::/32,no-resolve
+IP-ASN,399358,no-resolve

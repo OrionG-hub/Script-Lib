@@ -1,0 +1,25 @@
+# NAME: Muse
+# DESC: Meta Muse / Meta AI / Llama 域名规则集（自动汇总 v2fly、MetaCubeX、VPSDance 等上游，纯域名无共享公共域名误伤）
+# REPO: https://github.com/OrionG-hub/Script-Lib
+# DOMAIN: 4
+# DOMAIN-SUFFIX: 14
+# TOTAL: 18
+
+DOMAIN,accountscenter.meta.com
+DOMAIN,ai.developer.meta.com
+DOMAIN,developer.meta.com
+DOMAIN,llama.developer.meta.com
+DOMAIN-SUFFIX,ai.meta.com
+DOMAIN-SUFFIX,aidemos.meta.com
+DOMAIN-SUFFIX,atmeta.com
+DOMAIN-SUFFIX,auth.meta.com
+DOMAIN-SUFFIX,ecto1usercontent.com
+DOMAIN-SUFFIX,imagine.meta.com
+DOMAIN-SUFFIX,llama.com
+DOMAIN-SUFFIX,llamameta.net
+DOMAIN-SUFFIX,meta-agents-apps.workers.dev
+DOMAIN-SUFFIX,meta.ai
+DOMAIN-SUFFIX,metaaiusercontent.com
+DOMAIN-SUFFIX,metaaivm.com
+DOMAIN-SUFFIX,muse.ai
+DOMAIN-SUFFIX,vibes.ai
