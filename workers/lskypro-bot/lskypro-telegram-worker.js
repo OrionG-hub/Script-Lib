@@ -114,7 +114,7 @@ async function handleUpdate(update, env) {
 
     if (!isAllowedUser(userId, env.ALLOWED_TELEGRAM_USER_IDS)) {
         if (message.text?.startsWith("/start")) {
-            await sendTelegramText(env, chatId, "未授权。", messageId);
+            await sendTelegramRich(env, chatId, [blkHeading("⛔ 未授权", 4), blkP("你没有使用此机器人的权限。")], "未授权。", messageId);
         }
         return;
     }
@@ -124,7 +124,13 @@ async function handleUpdate(update, env) {
     }
 
     if (message.text?.startsWith("/start")) {
-        await sendTelegramText(env, chatId, "发送图片或图片文件，我会上传并返回短链。", messageId);
+        await sendTelegramRich(
+            env,
+            chatId,
+            [blkHeading("🖼 图床上传助手", 4), blkP("发送图片或图片文件，我会自动上传并生成短链与 Markdown 引用。")],
+            "发送图片或图片文件，我会上传并返回短链。",
+            messageId
+        );
         return;
     }
 
@@ -140,10 +146,18 @@ async function handleUpdate(update, env) {
 
     try {
         const image = await uploadAndShorten(env, message);
-        await sendTelegramText(env, chatId, toTelegramCodeBlock(toMarkdownImage(image.shortUrl, image.filename)), messageId, "HTML");
+        const md = toMarkdownImage(image.shortUrl, image.filename);
+        const blocks = [
+            blkHeading("🖼 上传成功", 4),
+            blkPre(md, "markdown"),
+            blkFooter(`文件名：${image.filename}`),
+            blkButtons([["打开短链", image.shortUrl, "primary"], ["原图直链", image.url, null]]),
+        ].filter(Boolean);
+        await sendTelegramRich(env, chatId, blocks, toTelegramCodeBlock(md), messageId, "HTML");
     } catch (error) {
         console.error("single upload failed", safeError(error));
-        await sendTelegramText(env, chatId, `上传失败：${userFacingError(error)}`, messageId);
+        const msg = userFacingError(error);
+        await sendTelegramRich(env, chatId, [blkHeading("❌ 上传失败", 4), blkP(msg)], `上传失败：${msg}`, messageId);
     }
 }
 
@@ -176,7 +190,8 @@ async function queueAlbumMessage(message, env) {
       SELECT 1 FROM album_messages WHERE group_key = ? AND message_id = ?
     `).bind(groupKey, message.message_id).first();
         if (!existing) {
-            await sendTelegramText(env, message.chat.id, `相册已开始处理或队列已满（最多 ${maxQueueImages} 张），请重新发送这张图片。`, message.message_id);
+            const qMsg = `相册已开始处理或队列已满（最多 ${maxQueueImages} 张），请重新发送这张图片。`;
+            await sendTelegramRich(env, message.chat.id, [blkHeading("⚠️ 队列已满", 4), blkP(qMsg)], qMsg, message.message_id);
         }
         return;
     }
@@ -236,8 +251,32 @@ async function processAlbum(env, groupKey) {
         output += `\n\n失败：\n${formattedErrors.join("\n")}`;
     }
 
+    const albumBlocks = [];
+    if (images.length && errors.length) {
+        albumBlocks.push(blkHeading(`⚠️ 上传完成（成功 ${images.length} · 失败 ${errors.length}）`, 4));
+    } else if (images.length) {
+        albumBlocks.push(blkHeading(`🖼 批量上传完成（${images.length} 张）`, 4));
+    } else {
+        albumBlocks.push(blkHeading("❌ 上传失败", 4));
+        albumBlocks.push(blkP("这一组图片全部上传失败。"));
+    }
+    if (images.length) {
+        albumBlocks.push(blkPre(images.map((image) => toMarkdownImage(image.shortUrl, image.filename)).join("\n"), "markdown"));
+        if (images.length > 1) {
+            const linkItems = images.map((image) => [rtUrl(image.shortUrl, rtCode(image.shortUrl)), ` ${image.filename}`]);
+            albumBlocks.push(blkDetails(`各图链接（${images.length}）`, [blkList(linkItems)]));
+        } else {
+            const btn = blkButtons([["打开短链", images[0].shortUrl, "primary"], ["原图直链", images[0].url, null]]);
+            if (btn) albumBlocks.push(btn);
+        }
+    }
+    if (errors.length) {
+        const errList = blkList(errors);
+        albumBlocks.push(errors.length > 5 ? blkDetails(`失败详情（${errors.length}）`, [errList]) : errList);
+    }
+
     try {
-        await sendTelegramLongText(env, group.chat_id, output, group.reply_to, images.length ? "HTML" : undefined);
+        await sendTelegramRich(env, group.chat_id, albumBlocks, output, group.reply_to, images.length ? "HTML" : undefined);
     } finally {
         await env.DB.batch([
             env.DB.prepare("DELETE FROM album_messages WHERE group_key = ?").bind(groupKey),
@@ -490,6 +529,65 @@ async function telegramApi(env, method, payload) {
     }
     if (!response.ok || result.ok !== true) throw new Error(`Telegram ${method} 调用失败`);
     return result.result;
+}
+
+function rtCode(text) {
+    return { type: "code", text: String(text || "") };
+}
+
+function rtUrl(url, text) {
+    return url ? { type: "url", text, url } : text;
+}
+
+function blkHeading(text, size = 4) {
+    return { type: "heading", size, text };
+}
+
+function blkP(text) {
+    return { type: "paragraph", text };
+}
+
+function blkList(items) {
+    return { type: "list", items: items.map((item) => ({ blocks: [blkP(item)] })) };
+}
+
+function blkPre(text, language = "markdown") {
+    return { type: "pre", text: String(text || ""), language };
+}
+
+function blkDetails(summary, blocks) {
+    return { type: "details", summary, blocks };
+}
+
+function blkFooter(text) {
+    return { type: "footer", text };
+}
+
+function blkButtons(specs) {
+    const buttons = specs.filter(([, url]) => Boolean(url)).map(([text, url, style]) => {
+        const btn = { text, url };
+        if (style) btn.style = style;
+        return btn;
+    });
+    return buttons.length ? { type: "buttons", buttons } : null;
+}
+
+async function sendTelegramRich(env, chatId, blocks, fallbackText, replyToMessageId, fallbackParseMode) {
+    if (!chatId) return;
+    const payload = {
+        chat_id: chatId,
+        rich_message: { blocks, skip_entity_detection: true },
+    };
+    if (replyToMessageId) {
+        payload.reply_parameters = { message_id: replyToMessageId, allow_sending_without_reply: true };
+    }
+    try {
+        await telegramApi(env, "sendRichMessage", payload);
+        return;
+    } catch (error) {
+        console.warn("sendRichMessage failed, falling back to sendMessage", safeError(error));
+    }
+    await sendTelegramLongText(env, chatId, fallbackText, replyToMessageId, fallbackParseMode);
 }
 
 async function sendTelegramText(env, chatId, text, replyToMessageId, parseMode) {

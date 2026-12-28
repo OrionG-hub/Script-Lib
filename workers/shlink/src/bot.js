@@ -15,6 +15,128 @@ const MAX_BATCH_URLS = 5;
 const PROBE_TIMEOUT_MS = 8000;
 const MAX_PROBE_REDIRECTS = 5;
 const PROBE_USER_AGENT = 'Mozilla/5.0 (compatible; ShlinkReachabilityCheck/1.0)';
+function rtCode(text) {
+    return { type: 'code', text: String(text || '') };
+}
+function rtUrl(url, text) {
+    return url ? { type: 'url', text, url } : text;
+}
+function blkHeading(text, size = 4) {
+    return { type: 'heading', size, text };
+}
+function blkP(text) {
+    return { type: 'paragraph', text };
+}
+function blkList(items) {
+    return { type: 'list', items: items.map(item => ({ blocks: [blkP(item)] })) };
+}
+function blkDetails(summary, blocks) {
+    return { type: 'details', summary, blocks };
+}
+function blkButtons(specs) {
+    const buttons = specs.filter(([, url]) => Boolean(url)).map(([text, url, style]) => {
+        const btn = { text, url };
+        if (style) btn.style = style;
+        return btn;
+    });
+    return buttons.length ? { type: 'buttons', buttons } : null;
+}
+async function sendRich(env, chatId, messageId, blocks, fallbackText) {
+    const token = required(env, 'TELEGRAM_BOT_TOKEN');
+    const url = `https://api.telegram.org/bot${token}/sendRichMessage`;
+    const body = JSON.stringify({
+        chat_id: chatId,
+        rich_message: { blocks, skip_entity_detection: true },
+        reply_parameters: { message_id: messageId, allow_sending_without_reply: true }
+    });
+    try {
+        const response = await upstream(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+        if (response.ok) {
+            const data = await readJson(response, 'Telegram');
+            if (data?.ok) return;
+        } else {
+            await response.body?.cancel();
+        }
+    } catch {
+        // Fall back to plain sendMessage below.
+    }
+    await send(env, chatId, messageId, fallbackText);
+}
+function buildRichFromResult(trimmed, text) {
+    const lines = String(text || '').split('\n').filter(Boolean);
+    if (!trimmed || /^\/(start|help)(?:@\w+)?(?:\s|$)/.test(trimmed)) {
+        return [
+            blkHeading('🔗 Shlink 短链助手', 4),
+            blkP('发送一个或多个 HTTP/HTTPS 链接（每行一条，最多 5 条）生成短链。公开 Gitea / Raw 文件使用文件名作为短码，私库默认生成随机短码并自动携带 Raw Token。'),
+            blkList([
+                ['指定名称：', rtCode('/short 新名称 链接')],
+                ['查询短链：', rtCode('/info 短码或短链')],
+                ['更新目标：', rtCode('/update 短码或短链 新链接')],
+                ['刷新私库 Token：', rtCode('/update all')],
+                ['删除短链：', rtCode('/del 短码或短链')]
+            ])
+        ];
+    }
+    if (/^\/info(?:@\w+)?(?:\s|$)/u.test(trimmed) && lines[0]?.startsWith('短链：')) {
+        const shortUrlVal = lines[0].slice(3).trim();
+        const items = lines.map(ln => {
+            const idx = ln.indexOf('：');
+            if (idx > 0) {
+                const k = ln.slice(0, idx + 1);
+                const v = ln.slice(idx + 1).trim();
+                return k === '短链：' ? [k, rtUrl(v, rtCode(v))] : [k, rtCode(v)];
+            }
+            return ln;
+        });
+        return [
+            blkHeading('ℹ️ 短链信息', 4),
+            blkList(items),
+            blkButtons([['打开短链', shortUrlVal, 'primary']])
+        ].filter(Boolean);
+    }
+    if (/^\/update(?:@\w+)?(?:\s|$)/u.test(trimmed)) {
+        if (lines.length === 1 && lines[0].startsWith('已更新：')) {
+            const u = lines[0].slice(4).trim();
+            return [
+                blkHeading('♻️ 短链已更新', 4),
+                blkP(rtUrl(u, rtCode(u))),
+                blkButtons([['打开短链', u, 'primary']])
+            ].filter(Boolean);
+        }
+        if (lines.length === 1 && /Token|私库/.test(lines[0])) {
+            return [blkHeading('🔑 私库 Token 刷新', 4), blkP(lines[0])];
+        }
+        const items = lines.map(ln => {
+            if (ln.startsWith('已更新：')) {
+                const u = ln.slice(4).trim();
+                return ['✅ ', rtUrl(u, rtCode(u))];
+            }
+            return `❌ ${ln.replace(/^失败：/, '')}`;
+        });
+        const lst = blkList(items);
+        return [blkHeading(`♻️ 批量更新（${items.length} 条）`, 4), items.length > 5 ? blkDetails(`更新明细（${items.length} 条）`, [lst]) : lst];
+    }
+    if (/^\/del(?:@\w+)?(?:\s|$)/u.test(trimmed) && lines[0]?.startsWith('已删除：')) {
+        return [blkHeading('🗑 短链已删除', 4), blkP(['短码：', rtCode(lines[0].slice(4).trim())])];
+    }
+    if (lines.length === 1 && /^https:\/\//.test(lines[0])) {
+        const u = lines[0].trim();
+        return [
+            blkHeading('🔗 短链已生成', 4),
+            blkP(rtCode(u)),
+            blkButtons([['打开短链', u, 'primary']])
+        ].filter(Boolean);
+    }
+    if (lines.length > 1 && lines.some(ln => /^https:\/\//.test(ln))) {
+        const items = lines.map(ln => /^https:\/\//.test(ln) ? ['✅ ', rtUrl(ln, rtCode(ln))] : `❌ ${ln.replace(/^失败：/, '')}`);
+        const lst = blkList(items);
+        return [
+            blkHeading(`🔗 短链结果（${items.length} 条）`, 4),
+            items.length > 5 ? blkDetails(`查看全部（${items.length} 条）`, [lst]) : lst
+        ];
+    }
+    return [blkHeading('⚠️ 操作失败', 4), blkP(text)];
+}
 async function send(env, chatId, messageId, text) {
     const token = required(env, 'TELEGRAM_BOT_TOKEN');
     const url = `https://api.telegram.org/bot${token}/sendMessage`;
@@ -482,6 +604,16 @@ async function processMessage(message, env) {
     } catch (error) {
         if (!(error instanceof HttpError)) throw error;
         text = error.status === 500 ? '服务配置不完整，请联系管理员。' : error.message;
+    }
+    let richBlocks;
+    try {
+        richBlocks = buildRichFromResult(trimmed, text);
+    } catch {
+        richBlocks = null;
+    }
+    if (richBlocks && richBlocks.length) {
+        await sendRich(env, message.chat.id, message.message_id, richBlocks, text.slice(0, TELEGRAM_MESSAGE_LIMIT));
+        return;
     }
     // Keep each short link intact when splitting a long reply.
     while (text.length > TELEGRAM_MESSAGE_LIMIT) {
