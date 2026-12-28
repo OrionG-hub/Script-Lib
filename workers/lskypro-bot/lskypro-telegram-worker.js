@@ -149,11 +149,12 @@ async function handleUpdate(update, env) {
         const md = toMarkdownImage(image.shortUrl, image.filename);
         const blocks = [
             blkHeading("🖼 上传成功", 4),
+            blkP(rtCode(image.shortUrl)),
             blkPre(md, "markdown"),
             blkFooter(`文件名：${image.filename}`),
             blkButtons([["打开短链", image.shortUrl, "primary"], ["原图直链", image.url, null]]),
         ].filter(Boolean);
-        await sendTelegramRich(env, chatId, blocks, toTelegramCodeBlock(md), messageId, "HTML");
+        await sendTelegramRich(env, chatId, blocks, `<code>${escapeHtml(image.shortUrl)}</code>\n${toTelegramCodeBlock(md)}`, messageId, "HTML");
     } catch (error) {
         console.error("single upload failed", safeError(error));
         const msg = userFacingError(error);
@@ -244,7 +245,7 @@ async function processAlbum(env, groupKey) {
     const errors = results.filter((result) => result.error).map((result) => result.error);
 
     let output = images.length
-        ? `上传完成：\n\n${images.map((image, index) => `${index + 1}.\n${toTelegramCodeBlock(toMarkdownImage(image.shortUrl, image.filename))}`).join("\n")}`
+        ? `上传完成：\n\n${images.map((image, index) => `${index + 1}.\n<code>${escapeHtml(image.shortUrl)}</code>\n${toTelegramCodeBlock(toMarkdownImage(image.shortUrl, image.filename))}`).join("\n")}`
         : "这一组图片全部上传失败。";
     if (errors.length) {
         const formattedErrors = images.length ? errors.map(escapeHtml) : errors;
@@ -261,9 +262,12 @@ async function processAlbum(env, groupKey) {
         albumBlocks.push(blkP("这一组图片全部上传失败。"));
     }
     if (images.length) {
+        if (images.length === 1) {
+            albumBlocks.push(blkP(rtCode(images[0].shortUrl)));
+        }
         albumBlocks.push(blkPre(images.map((image) => toMarkdownImage(image.shortUrl, image.filename)).join("\n"), "markdown"));
         if (images.length > 1) {
-            const linkItems = images.map((image) => [rtUrl(image.shortUrl, rtCode(image.shortUrl)), ` ${image.filename}`]);
+            const linkItems = images.map((image) => [rtCode(image.shortUrl), ` ${image.filename}`]);
             albumBlocks.push(blkDetails(`各图链接（${images.length}）`, [blkList(linkItems)]));
         } else {
             const btn = blkButtons([["打开短链", images[0].shortUrl, "primary"], ["原图直链", images[0].url, null]]);
@@ -533,10 +537,6 @@ async function telegramApi(env, method, payload) {
 
 function rtCode(text) {
     return { type: "code", text: String(text || "") };
-}
-
-function rtUrl(url, text) {
-    return url ? { type: "url", text, url } : text;
 }
 
 function blkHeading(text, size = 4) {

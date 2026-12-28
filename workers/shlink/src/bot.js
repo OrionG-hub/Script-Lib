@@ -18,9 +18,6 @@ const PROBE_USER_AGENT = 'Mozilla/5.0 (compatible; ShlinkReachabilityCheck/1.0)'
 function rtCode(text) {
     return { type: 'code', text: String(text || '') };
 }
-function rtUrl(url, text) {
-    return url ? { type: 'url', text, url } : text;
-}
 function blkHeading(text, size = 4) {
     return { type: 'heading', size, text };
 }
@@ -84,7 +81,7 @@ function buildRichFromResult(trimmed, text) {
             if (idx > 0) {
                 const k = ln.slice(0, idx + 1);
                 const v = ln.slice(idx + 1).trim();
-                return k === '短链：' ? [k, rtUrl(v, rtCode(v))] : [k, rtCode(v)];
+                return [k, rtCode(v)];
             }
             return ln;
         });
@@ -99,7 +96,7 @@ function buildRichFromResult(trimmed, text) {
             const u = lines[0].slice(4).trim();
             return [
                 blkHeading('♻️ 短链已更新', 4),
-                blkP(rtUrl(u, rtCode(u))),
+                blkP(rtCode(u)),
                 blkButtons([['打开短链', u, 'primary']])
             ].filter(Boolean);
         }
@@ -109,7 +106,7 @@ function buildRichFromResult(trimmed, text) {
         const items = lines.map(ln => {
             if (ln.startsWith('已更新：')) {
                 const u = ln.slice(4).trim();
-                return ['✅ ', rtUrl(u, rtCode(u))];
+                return ['✅ ', rtCode(u)];
             }
             return `❌ ${ln.replace(/^失败：/, '')}`;
         });
@@ -128,7 +125,7 @@ function buildRichFromResult(trimmed, text) {
         ].filter(Boolean);
     }
     if (lines.length > 1 && lines.some(ln => /^https:\/\//.test(ln))) {
-        const items = lines.map(ln => /^https:\/\//.test(ln) ? ['✅ ', rtUrl(ln, rtCode(ln))] : `❌ ${ln.replace(/^失败：/, '')}`);
+        const items = lines.map(ln => /^https:\/\//.test(ln) ? ['✅ ', rtCode(ln)] : `❌ ${ln.replace(/^失败：/, '')}`);
         const lst = blkList(items);
         return [
             blkHeading(`🔗 短链结果（${items.length} 条）`, 4),
