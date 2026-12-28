@@ -230,6 +230,7 @@ async function updUser(id, data, env) {
             // 普通资料写入可能来自旧请求，保留当前数据库中的卡片与验证状态。
             infoExpr = `json_set(?, '$.card_msg_id', json_extract(${infoExpr}, '$.card_msg_id'),
                 '$.card_type', json_extract(${infoExpr}, '$.card_type'),
+                '$.card_photo_id', json_extract(${infoExpr}, '$.card_photo_id'),
                 '$.dummy_msg_id', json_extract(${infoExpr}, '$.dummy_msg_id'),
                 '$.verify_nonce', json_extract(${infoExpr}, '$.verify_nonce'),
                 '$.verify_nonce_ts', json_extract(${infoExpr}, '$.verify_nonce_ts'),
@@ -819,7 +820,7 @@ async function handleAdminCommand(msg, env, cmd) {
             chat_id: env.ADMIN_GROUP_ID,
             message_thread_id: msg.message_thread_id
         }).catch(() => {});
-        await updUser(targetUid, { topic_id: null, topic_creating: false, topic_lock_at: null, card_info: { card_msg_id: null, card_type: null, dummy_msg_id: null } }, env);
+        await updUser(targetUid, { topic_id: null, topic_creating: false, topic_lock_at: null, card_info: { card_msg_id: null, card_type: null, card_photo_id: null, dummy_msg_id: null } }, env);
         await sql(env, "DELETE FROM messages WHERE user_id=?", [targetUid]);
     }
 }
@@ -925,10 +926,24 @@ async function requestAdmission(id, profile, env, message = null) {
     ]);
 }
 
+const rtBold = text => ({ type: "bold", text });
+const rtCode = text => ({ type: "code", text: String(text ?? "") });
+const rtUrl = (url, text) => url ? { type: "url", text, url } : text;
+const blkHeading = (text, size = 4) => ({ type: "heading", size, text });
+const blkP = text => ({ type: "paragraph", text });
+const blkDivider = () => ({ type: "divider" });
+const blkList = items => ({ type: "list", items: items.map(item => ({ blocks: [blkP(item)] })) });
+const blkQuote = blocks => ({ type: "blockquote", blocks });
+const blkPhoto = fileId => ({ type: "photo", photo: { type: "photo", media: fileId } });
+
+function isMediaRichError(error) {
+    return /media|photo|file_id|wrong file/i.test(String(error?.message || ""));
+}
+
 const REVIEW_TOPIC_KEY = 'review_topic_id';
 const REVIEW_LEASE_MS = 180000;
 const REVIEW_BATCH_SIZE = 10;
-const REVIEW_CARD_VERSION = 3;
+const REVIEW_CARD_VERSION = 4;
 const REVIEW_PREVIEW_SIZE = 5;
 const REVIEW_PREVIEW_SNIPPET_LEN = 200;
 const PENDING_CONTACT_HINT = "你现在就可以发送消息，审批通过后会按顺序转发给对方。";
@@ -1004,10 +1019,6 @@ function buildReviewProfileRow(id, profile, allowUserLink = true) {
     return null;
 }
 
-function formatReviewUserLink(id, profile) {
-    return `<a href="tg://user?id=${id}">${escape(profile || '未提供昵称')}</a>`;
-}
-
 async function callReviewCardApi(env, method, buildBody, extra = {}, retryAmbiguous = true) {
     try {
         return await api(env.BOT_TOKEN, method, { ...buildBody(true), ...extra }, 0, retryAmbiguous);
@@ -1029,9 +1040,18 @@ function buildReviewCardBody(id, row, total, env, allowUserLink = true) {
     ];
     return {
         chat_id: env.ADMIN_GROUP_ID,
-        text: `📥 联系申请\n用户：${formatReviewUserLink(id, row.admission_profile)}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`,
-        parse_mode: "HTML",
-        link_preview_options: { is_disabled: true },
+        rich_message: {
+            blocks: [
+                blkHeading("📥 联系申请", 4),
+                blkList([
+                    ["用户：", rtUrl(`tg://user?id=${id}`, row.admission_profile || "未提供昵称")],
+                    ["Telegram ID：", rtCode(id)],
+                    ["申请时间：", rtCode(requested)],
+                    ["待转发：", `${total} 条`]
+                ])
+            ],
+            skip_entity_detection: true
+        },
         reply_markup: { inline_keyboard: profileRow ? [profileRow, actionRow] : [actionRow] }
     };
 }
@@ -1039,20 +1059,39 @@ function buildReviewCardBody(id, row, total, env, allowUserLink = true) {
 function buildReviewPreviewBody(id, row, previewRows, env, allowUserLink = true) {
     const total = row.review_queue_count ?? previewRows.length;
     const requested = formatShanghaiTime(row.admission_requested_at);
-    const header = `📥 联系申请 · 消息预览\n用户：${formatReviewUserLink(id, row.admission_profile)}\nTelegram ID：${id}\n申请时间：${requested}\n待转发：${total} 条`;
-    const rawBody = previewRows.length
-        ? `最近待转发消息：\n${formatReviewPreviewLines(previewRows).join("\n")}`
-        : "暂无可预览的待转发消息。";
-    const safeBody = rawBody.length > 3400 ? `${rawBody.slice(0, 3399).toWellFormed()}…` : rawBody;
+    const rawLines = previewRows.length ? formatReviewPreviewLines(previewRows) : [];
+    const safeLines = [];
+    let used = 0;
+    for (const line of rawLines) {
+        const remaining = 3400 - used - (safeLines.length ? 1 : 0);
+        if (remaining <= 1) break;
+        if (line.length > remaining) {
+            safeLines.push(`${line.slice(0, remaining - 1).toWellFormed()}…`);
+            break;
+        }
+        safeLines.push(line);
+        used += line.length + (safeLines.length > 1 ? 1 : 0);
+    }
     const profileRow = buildReviewProfileRow(id, row.admission_profile, allowUserLink);
     const actionRow = [
         { text: "返回审批", callback_data: `reviewcard:back:${id}:${row.admission_requested_at}` }
     ];
+    const blocks = [
+        blkHeading("📥 联系申请 · 消息预览", 4),
+        blkList([
+            ["用户：", rtUrl(`tg://user?id=${id}`, row.admission_profile || "未提供昵称")],
+            ["Telegram ID：", rtCode(id)],
+            ["申请时间：", rtCode(requested)],
+            ["待转发：", `${total} 条`]
+        ]),
+        blkDivider(),
+        ...(safeLines.length
+            ? [blkP(rtBold("最近待转发消息")), blkQuote(safeLines.map(blkP))]
+            : [blkP("暂无可预览的待转发消息。")])
+    ];
     return {
         chat_id: env.ADMIN_GROUP_ID,
-        text: `${header}\n\n${escape(safeBody)}`,
-        parse_mode: "HTML",
-        link_preview_options: { is_disabled: true },
+        rich_message: { blocks, skip_entity_detection: true },
         reply_markup: { inline_keyboard: profileRow ? [profileRow, actionRow] : [actionRow] }
     };
 }
@@ -1088,7 +1127,7 @@ async function refreshReviewCard(id, env) {
                 }
             }
             if (!cardId) {
-                const card = await callReviewCardApi(env, "sendMessage", buildBody, { message_thread_id: topic }, false);
+                const card = await callReviewCardApi(env, "sendRichMessage", buildBody, { message_thread_id: topic }, false);
                 cardId = card.message_id;
             }
             const saved = await db.prepare(`
@@ -1132,23 +1171,23 @@ async function settleReviewCard(action, id, env, reviewCard = null) {
         "SELECT admission_profile, admission_requested_at, review_card_id FROM users WHERE user_id=? AND admission_state=?"
     ).bind(id, action === 'approve' ? 'approved' : 'rejected').first();
     if (!row?.review_card_id) return;
-    const lines = [
-        action === 'approve' ? "✅ 已批准" : "❌ 已拒绝，待转发消息已清空",
-        `用户：${formatReviewUserLink(id, row.admission_profile)}`,
-        `Telegram ID：${id}`
+    const items = [
+        ["用户：", rtUrl(`tg://user?id=${id}`, row.admission_profile || "未提供昵称")],
+        ["Telegram ID：", rtCode(id)]
     ];
     if (row.admission_requested_at) {
-        lines.push(`申请时间：${formatShanghaiTime(row.admission_requested_at)}`);
+        items.push(["申请时间：", rtCode(formatShanghaiTime(row.admission_requested_at))]);
     }
-    lines.push(`${action === 'approve' ? "批准时间" : "审批时间"}：${formatShanghaiTime(Date.now())}`);
-    const text = lines.join("\n");
+    items.push([action === 'approve' ? "批准时间：" : "审批时间：", rtCode(formatShanghaiTime(Date.now()))]);
+    const blocks = [
+        blkHeading(action === 'approve' ? "✅ 已批准" : "❌ 已拒绝，待转发消息已清空", 4),
+        blkList(items)
+    ];
     const buildBody = allowUserLink => {
         const profileRow = buildReviewProfileRow(id, row.admission_profile, allowUserLink);
         return {
             chat_id: env.ADMIN_GROUP_ID,
-            text,
-            parse_mode: "HTML",
-            link_preview_options: { is_disabled: true },
+            rich_message: { blocks, skip_entity_detection: true },
             reply_markup: { inline_keyboard: profileRow ? [profileRow] : [] }
         };
     };
@@ -1706,7 +1745,7 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
                         topic_id: tid, topic_creating: false, topic_lock_at: null,
                         card_creating: true, card_lock_at: createdTopicCardLock,
                         user_info: u.user_info,
-                        card_info: { card_msg_id: null, card_type: null, dummy_msg_id: null }
+                        card_info: { card_msg_id: null, card_type: null, card_photo_id: null, dummy_msg_id: null }
                     }, env),
                     sendInfoCardToTopic(env, u, msg.from, tid, joinDate, prefetchedPhoto)
                 ]);
@@ -1740,7 +1779,7 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
             createdTopicCardLock = null;
             pinTask = updUser(uid, {
                 card_creating: false, card_lock_at: null,
-                card_info: { card_msg_id: cardId, card_type: u.user_info.card_type, join_date: joinDate }
+                card_info: { card_msg_id: cardId, card_type: u.user_info.card_type, card_photo_id: u.user_info.card_photo_id ?? null, join_date: joinDate }
             }, env).then(
                 () => api(env.BOT_TOKEN, "pinChatMessage", {
                     chat_id: env.ADMIN_GROUP_ID, message_id: cardId, message_thread_id: tid
@@ -1853,7 +1892,7 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
     }
 }
 
-async function ensureInfoCardBeforeRelay(env, u, tgUser, tid, date) {
+async function ensureInfoCardBeforeRelay(env, u, tgUser, tid, date, { upgradeLegacyPhoto = false } = {}) {
     let lockAt = null;
     for (let i = 0; i < 13; i++) {
         lockAt = await acquireCardLock(env, u.user_id, tid);
@@ -1871,19 +1910,35 @@ async function ensureInfoCardBeforeRelay(env, u, tgUser, tid, date) {
             id: u.user_id, username: u.user_info.username || "",
             first_name: u.user_info.name || "(未获取)", last_name: ""
         };
-        const updated = await updateInfoCardInPlace(env, u, profile, date);
-        if (updated === null) return null;
+        let oldCardToDelete = null;
+        let updated;
+        if (upgradeLegacyPhoto && u.user_info.card_msg_id && u.user_info.card_type === 'photo') {
+            oldCardToDelete = u.user_info.card_msg_id;
+            updated = false;
+        } else {
+            updated = await updateInfoCardInPlace(env, u, profile, date);
+            if (updated === null) return null;
+            if (updated && upgradeLegacyPhoto && u.user_info.card_type === 'photo') {
+                oldCardToDelete = u.user_info.card_msg_id;
+                updated = false;
+            }
+        }
         if (!updated) {
             const joinDate = u.user_info.join_date || date || (Date.now() / 1000);
             const cardId = await sendInfoCardToTopic(env, u, profile, tid, joinDate);
             if (!cardId) throw new Error("资料卡创建失败");
-            await updUser(u.user_id, { card_info: { card_msg_id: cardId, card_type: u.user_info.card_type, join_date: joinDate } }, env);
+            await updUser(u.user_id, { card_info: { card_msg_id: cardId, card_type: u.user_info.card_type, card_photo_id: u.user_info.card_photo_id ?? null, join_date: joinDate } }, env);
             u.user_info.card_msg_id = cardId;
             u.user_info.join_date = joinDate;
             // 先保存 ID 再置顶，避免置顶耗时或失败扩大重复创建窗口。
             await api(env.BOT_TOKEN, "pinChatMessage", {
                 chat_id: env.ADMIN_GROUP_ID, message_id: cardId, message_thread_id: tid
             }).catch(() => {});
+            if (oldCardToDelete && oldCardToDelete !== cardId) {
+                await api(env.BOT_TOKEN, "deleteMessage", {
+                    chat_id: env.ADMIN_GROUP_ID, message_id: oldCardToDelete
+                }).catch(() => {});
+            }
         }
         if (u.user_info.dummy_msg_id) {
             await api(env.BOT_TOKEN, "deleteMessage", {
@@ -1919,26 +1974,78 @@ async function callCardApiWithButtonFallback(env, method, body, id, blk, usernam
     }
 }
 
+function buildInfoCardRichMessage(meta, photoFileId = null) {
+    const items = [
+        ["👤 ", rtUrl(`tg://user?id=${meta.userId}`, rtBold(meta.name))],
+        ["🏷️ ", meta.username ? rtCode(`@${meta.username}`) : "未设公开ID"],
+        ["🆔 ", rtCode(meta.userId)]
+    ];
+    if (meta.note) items.push(["📝 备注：", meta.note]);
+    if (meta.isBlocked) items.push(["🚫 管理员屏蔽：", "是"]);
+    if (meta.botBlockedTime) items.push(["⛔ 用户屏蔽Bot：", `是 (${meta.botBlockedTime})`]);
+    items.push(["🕒 ", rtCode(meta.timeStr)]);
+    const blocks = [];
+    if (photoFileId) blocks.push(blkPhoto(photoFileId));
+    blocks.push(blkHeading("🪪 用户身份卡片", 4), blkDivider(), blkList(items));
+    return { blocks, skip_entity_detection: true };
+}
+
 async function updateInfoCardInPlace(env, u, tgUser, date) {
     if (!u?.user_info?.card_msg_id) return false;
     const meta = getUMeta(tgUser, u, date || u.user_info.join_date || (Date.now() / 1000));
-    const common = {
-        chat_id: env.ADMIN_GROUP_ID,
-        message_id: u.user_info.card_msg_id,
-        parse_mode: "HTML"
-    };
-
     const knownType = u.user_info.card_type;
-    const types = ['photo', 'text'].includes(knownType) ? [knownType] : ['photo', 'text'];
+    const types = knownType === 'rich' || knownType === 'text'
+        ? ['rich']
+        : knownType === 'photo'
+            ? ['photo']
+            : ['photo', 'rich'];
     const errors = [];
     for (const type of types) {
         try {
-            await callCardApiWithButtonFallback(
-                env,
-                type === 'photo' ? "editMessageCaption" : "editMessageText",
-                { ...common, [type === 'photo' ? 'caption' : 'text']: meta.card },
-                u.user_id, u.is_blocked, meta.username, u.is_muted
-            );
+            if (type === 'rich') {
+                const photoId = u.user_info.card_photo_id || null;
+                try {
+                    await callCardApiWithButtonFallback(
+                        env,
+                        "editMessageText",
+                        {
+                            chat_id: env.ADMIN_GROUP_ID,
+                            message_id: u.user_info.card_msg_id,
+                            rich_message: buildInfoCardRichMessage(meta, photoId)
+                        },
+                        u.user_id, u.is_blocked, meta.username, u.is_muted
+                    );
+                } catch (error) {
+                    if (photoId && isMediaRichError(error)) {
+                        await callCardApiWithButtonFallback(
+                            env,
+                            "editMessageText",
+                            {
+                                chat_id: env.ADMIN_GROUP_ID,
+                                message_id: u.user_info.card_msg_id,
+                                rich_message: buildInfoCardRichMessage(meta, null)
+                            },
+                            u.user_id, u.is_blocked, meta.username, u.is_muted
+                        );
+                        await updUser(u.user_id, { card_info: { card_photo_id: null } }, env);
+                        u.user_info.card_photo_id = null;
+                    } else {
+                        throw error;
+                    }
+                }
+            } else {
+                await callCardApiWithButtonFallback(
+                    env,
+                    "editMessageCaption",
+                    {
+                        chat_id: env.ADMIN_GROUP_ID,
+                        message_id: u.user_info.card_msg_id,
+                        parse_mode: "HTML",
+                        caption: meta.card
+                    },
+                    u.user_id, u.is_blocked, meta.username, u.is_muted
+                );
+            }
         } catch (error) {
             if (!isMessageNotModified(error)) {
                 errors.push(error);
@@ -1971,11 +2078,19 @@ async function fetchUserProfilePhoto(env, uid) {
 async function sendInfoCardToTopic(env, u, tgUser, tid, date, prefetchedPhoto = undefined) {
     const meta = getUMeta(tgUser, u, date || (Date.now()/1000));
     // Telegram 发消息没有幂等键：超时/断网/5xx 时可能已发送，不盲目重试建卡。
-    const sendCard = async (method, body) => {
+    const sendCard = async (photoFileId) => {
         const result = await callCardApiWithButtonFallback(
-            env, method, body, u.user_id, u.is_blocked, meta.username, u.is_muted, false
+            env,
+            "sendRichMessage",
+            {
+                chat_id: env.ADMIN_GROUP_ID,
+                message_thread_id: tid,
+                rich_message: buildInfoCardRichMessage(meta, photoFileId)
+            },
+            u.user_id, u.is_blocked, meta.username, u.is_muted, false
         );
-        u.user_info.card_type = method === 'sendPhoto' ? 'photo' : 'text';
+        u.user_info.card_type = 'rich';
+        u.user_info.card_photo_id = photoFileId || null;
         return result;
     };
     // 1. [容错防护] 非阻塞尝试获取目标用户头像
@@ -1983,28 +2098,18 @@ async function sendInfoCardToTopic(env, u, tgUser, tid, date, prefetchedPhoto = 
 
     try {
         let cardMsg;
-        // 2. [边界防护] 校验配文长度防止超出 Telegram 1024字符图片 Caption 上限
-        const isCaptionTooLong = meta.card.length > 1000;
-
-        // 根据上下文存在性选择装配发送方式
-        if (bestPhoto && !isCaptionTooLong) {
+        if (bestPhoto) {
             try {
-                cardMsg = await sendCard("sendPhoto", {
-                    chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, photo: bestPhoto, caption: meta.card, parse_mode: "HTML"
-                });
+                cardMsg = await sendCard(bestPhoto);
             } catch (err) {
-                if (err.message && (err.message.includes("parse") || err.message.includes("MEDIA"))) {
-                    cardMsg = await sendCard("sendMessage", {
-                        chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, text: meta.card, parse_mode: "HTML"
-                    });
+                if (isMediaRichError(err)) {
+                    cardMsg = await sendCard(null);
                 } else {
                     throw err;
                 }
             }
         } else {
-            cardMsg = await sendCard("sendMessage", {
-                chat_id: env.ADMIN_GROUP_ID, message_thread_id: tid, text: meta.card, parse_mode: "HTML"
-            });
+            cardMsg = await sendCard(null);
         }
         return cardMsg.message_id;
     } catch (e) {
@@ -2021,7 +2126,7 @@ async function rebuildInfoCard(env, uid, topicId) {
     const tid = topicId || u.topic_id;
     if (!tid || String(tid) !== String(u.topic_id)) return null;
     try {
-        return await ensureInfoCardBeforeRelay(env, u, null, tid);
+        return await ensureInfoCardBeforeRelay(env, u, null, tid, undefined, { upgradeLegacyPhoto: true });
     } catch (error) {
         console.error("Refresh info card failed:", error);
         return null;
@@ -3232,18 +3337,20 @@ const getUMeta = (tgUser, dbUser, d) => {
 
     // 文本级伪链接构建协议
     const safeName = `<a href="tg://user?id=${id}"><b>${escape(name)}</b></a>`;
-    const note = dbUser.user_info && dbUser.user_info.note ? `\n📝 <b>附加备注:</b> ${escape(dbUser.user_info.note)}` : "";
+    const noteText = dbUser.user_info && dbUser.user_info.note ? String(dbUser.user_info.note) : "";
+    const note = noteText ? `\n📝 <b>附加备注:</b> ${escape(noteText)}` : "";
     const labelDisplay = tgUser.username ? `@${tgUser.username}` : "未设公开ID";
     const timeStr = new Date(d*1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
 
     // 检测并显示屏蔽状态
     let blockStatus = "";
+    let botBlockedTime = "";
     if (dbUser.is_blocked) {
         blockStatus = `\n🚫 <b>管理员屏蔽:</b> 是`;
     }
     if (dbUser.user_info && dbUser.user_info.bot_blocked) {
-        const blockTime = new Date(dbUser.user_info.bot_blocked_ts || d*1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
-        blockStatus += `\n⛔ <b>用户屏蔽Bot:</b> 是 (${blockTime})`;
+        botBlockedTime = new Date(dbUser.user_info.bot_blocked_ts || d*1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+        blockStatus += `\n⛔ <b>用户屏蔽Bot:</b> 是 (${botBlockedTime})`;
     }
 
     return {
@@ -3251,6 +3358,10 @@ const getUMeta = (tgUser, dbUser, d) => {
         name,
         username: tgUser.username,
         topicName: name.substring(0, 128),
+        note: noteText,
+        isBlocked: Boolean(dbUser.is_blocked),
+        botBlockedTime,
+        timeStr,
         card: `<b>🪪 用户身份卡片</b>\n---\n👤: ${safeName}\n🏷️: ${labelDisplay}\n🆔: <code>${id}</code>${note}${blockStatus}\n🕒: <code>${timeStr}</code>`
     };
 };
