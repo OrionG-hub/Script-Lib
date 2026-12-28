@@ -1,10 +1,12 @@
 import { HttpError, reply, required, httpsBase, config, segments, allowed, apiRoot, upstream, readJson, safeEqual, rawLink, encodePath, isPrivateHost } from './common.js';
 import { repositoryInfo, giteaHeaders } from './raw.js';
 
-const HELP = '发送一个或多个 HTTP/HTTPS 链接（每行一条，最多 5 条）生成短链。普通网址已有自定义短链时会列出全部。\n公开 Gitea / Raw 文件使用文件名作为短码，私库默认生成随机短码并自动携带 Raw Token。\n指定名称：/short 新名称 链接\n查询短链：/info 短码或短链\n更新目标：/update 短码或短链 新链接（支持多行批量，最多 5 条）\n刷新全部私库 Token：/update all\n删除短链：/del 短码或短链';
+const HELP = '发送一个或多个 HTTP/HTTPS 链接（每行一条，最多 5 条）生成短链。普通网址已有自定义短链时会列出全部。\n公开 Gitea / Raw 文件使用文件名作为短码，私库默认生成随机短码并自动携带 Raw Token。\n指定名称：/short 新名称 链接\n查询短链：/info 短码或短链\n更新目标：/update 短码或短链 新链接（支持多行批量，最多 5 条）\n刷新全部私库 Token：/update all\n切换跳转模式（可回复短链消息）：/proxy、/redirect、/auto、/mode\n删除短链：/del 短码或短链';
 const RAW_NAMED_TAG = 'gitea-raw-named';
 const RAW_PRIVATE_AUTO_TAG = 'gitea-raw-private-auto';
 const URL_NAMED_TAG = 'telegram-url-named';
+const PROXY_MODES = new Set(['auto', 'proxy', 'redirect']);
+const PROXY_MODE_LABELS = { auto: '自动 (auto)', proxy: '反代不跳转 (proxy)', redirect: '直接跳转 (redirect)' };
 const TELEGRAM_MESSAGE_LIMIT = 4096;
 const PROBE_CONCURRENCY = 5;
 const MAX_LOOKUP_PAGES_FIRST = 3;
@@ -18,6 +20,9 @@ const PROBE_USER_AGENT = 'Mozilla/5.0 (compatible; ShlinkReachabilityCheck/1.0)'
 function rtCode(text) {
     return { type: 'code', text: String(text || '') };
 }
+function rtUrl(url, text) {
+    return url ? { type: 'url', text, url } : text;
+}
 function blkHeading(text, size = 4) {
     return { type: 'heading', size, text };
 }
@@ -30,13 +35,26 @@ function blkList(items) {
 function blkDetails(summary, blocks) {
     return { type: 'details', summary, blocks };
 }
-function blkButtons(specs) {
-    const buttons = specs.filter(([, url]) => Boolean(url)).map(([text, url, style]) => {
-        const btn = { text, url };
-        if (style) btn.style = style;
-        return btn;
-    });
-    return buttons.length ? { type: 'buttons', buttons } : null;
+function btnUrl(text, url, style) {
+    if (!url) return null;
+    const btn = { text, url };
+    if (style) btn.style = style;
+    return btn;
+}
+function btnCopy(text, value, style) {
+    const copy = String(value || '');
+    if (!copy || copy.length > 256) return null;
+    const btn = { text, copy_text: { text: copy } };
+    if (style) btn.style = style;
+    return btn;
+}
+function rtCopyBtn(label, value) {
+    const button = btnCopy(label, value);
+    return button ? { type: 'button', button } : null;
+}
+function blkButtons(buttons) {
+    const valid = buttons.filter(Boolean);
+    return valid.length ? { type: 'buttons', buttons: valid } : null;
 }
 async function sendRich(env, chatId, messageId, blocks, fallbackText) {
     const token = required(env, 'TELEGRAM_BOT_TOKEN');
@@ -70,6 +88,7 @@ function buildRichFromResult(trimmed, text) {
                 ['查询短链：', rtCode('/info 短码或短链')],
                 ['更新目标：', rtCode('/update 短码或短链 新链接')],
                 ['刷新私库 Token：', rtCode('/update all')],
+                ['切换跳转（可回复短链）：', rtCode('/proxy /redirect /auto /mode')],
                 ['删除短链：', rtCode('/del 短码或短链')]
             ])
         ];
@@ -81,14 +100,14 @@ function buildRichFromResult(trimmed, text) {
             if (idx > 0) {
                 const k = ln.slice(0, idx + 1);
                 const v = ln.slice(idx + 1).trim();
-                return [k, rtCode(v)];
+                return k === '短链：' ? [k, rtUrl(v, rtCode(v))] : [k, rtCode(v)];
             }
             return ln;
         });
         return [
             blkHeading('ℹ️ 短链信息', 4),
             blkList(items),
-            blkButtons([['打开短链', shortUrlVal, 'primary']])
+            blkButtons([btnCopy('复制短链', shortUrlVal, 'primary'), btnUrl('打开短链', shortUrlVal)])
         ].filter(Boolean);
     }
     if (/^\/update(?:@\w+)?(?:\s|$)/u.test(trimmed)) {
@@ -96,8 +115,8 @@ function buildRichFromResult(trimmed, text) {
             const u = lines[0].slice(4).trim();
             return [
                 blkHeading('♻️ 短链已更新', 4),
-                blkP(rtCode(u)),
-                blkButtons([['打开短链', u, 'primary']])
+                blkP(rtUrl(u, rtCode(u))),
+                blkButtons([btnCopy('复制短链', u, 'primary'), btnUrl('打开短链', u)])
             ].filter(Boolean);
         }
         if (lines.length === 1 && /Token|私库/.test(lines[0])) {
@@ -106,12 +125,29 @@ function buildRichFromResult(trimmed, text) {
         const items = lines.map(ln => {
             if (ln.startsWith('已更新：')) {
                 const u = ln.slice(4).trim();
-                return ['✅ ', rtCode(u)];
+                return ['✅ ', rtUrl(u, rtCode(u)), ' ', rtCopyBtn('复制', u)].filter(Boolean);
             }
             return `❌ ${ln.replace(/^失败：/, '')}`;
         });
         const lst = blkList(items);
         return [blkHeading(`♻️ 批量更新（${items.length} 条）`, 4), items.length > 5 ? blkDetails(`更新明细（${items.length} 条）`, [lst]) : lst];
+    }
+    if (/^\/(proxy|redirect|auto|mode)(?:@\w+)?(?:\s|$)/u.test(trimmed) && lines[0]?.startsWith('短链：')) {
+        const shortUrlVal = lines[0].slice(3).trim();
+        const items = lines.map(ln => {
+            const idx = ln.indexOf('：');
+            if (idx > 0) {
+                const k = ln.slice(0, idx + 1);
+                const v = ln.slice(idx + 1).trim();
+                return k === '短链：' ? [k, rtUrl(v, rtCode(v))] : [k, rtCode(v)];
+            }
+            return ln;
+        });
+        return [
+            blkHeading('🔀 跳转模式已更新', 4),
+            blkList(items),
+            blkButtons([btnCopy('复制短链', shortUrlVal, 'primary'), btnUrl('打开短链', shortUrlVal)])
+        ].filter(Boolean);
     }
     if (/^\/del(?:@\w+)?(?:\s|$)/u.test(trimmed) && lines[0]?.startsWith('已删除：')) {
         return [blkHeading('🗑 短链已删除', 4), blkP(['短码：', rtCode(lines[0].slice(4).trim())])];
@@ -121,11 +157,11 @@ function buildRichFromResult(trimmed, text) {
         return [
             blkHeading('🔗 短链已生成', 4),
             blkP(rtCode(u)),
-            blkButtons([['打开短链', u, 'primary']])
+            blkButtons([btnCopy('复制短链', u, 'primary'), btnUrl('打开短链', u)])
         ].filter(Boolean);
     }
     if (lines.length > 1 && lines.some(ln => /^https:\/\//.test(ln))) {
-        const items = lines.map(ln => /^https:\/\//.test(ln) ? ['✅ ', rtCode(ln)] : `❌ ${ln.replace(/^失败：/, '')}`);
+        const items = lines.map(ln => /^https:\/\//.test(ln) ? ['✅ ', rtUrl(ln, rtCode(ln)), ' ', rtCopyBtn('复制', ln)].filter(Boolean) : `❌ ${ln.replace(/^失败：/, '')}`);
         const lst = blkList(items);
         return [
             blkHeading(`🔗 短链结果（${items.length} 条）`, 4),
@@ -385,6 +421,82 @@ function redactRawToken(longUrl, env) {
         return parsed.href;
     } catch { return longUrl; }
 }
+function formatProxyMode(proxyMode, proxyActive) {
+    const label = PROXY_MODE_LABELS[proxyMode] || String(proxyMode);
+    return typeof proxyActive === 'boolean' ? `${label} · 当前${proxyActive ? '反代中' : '跳转中'}` : label;
+}
+function collectStrings(node, out, depth = 0) {
+    if (node == null || depth > 12 || out.length >= 200) return;
+    if (typeof node === 'string') { out.push(node); return; }
+    if (Array.isArray(node)) {
+        for (const item of node) collectStrings(item, out, depth + 1);
+        return;
+    }
+    if (typeof node === 'object') {
+        for (const value of Object.values(node)) collectStrings(value, out, depth + 1);
+    }
+}
+function extractShortUrlsFromMessage(replyMessage, env) {
+    if (!replyMessage || typeof replyMessage !== 'object') return [];
+    const strings = [];
+    for (const field of [replyMessage.text, replyMessage.caption, replyMessage.entities, replyMessage.caption_entities, replyMessage.reply_markup, replyMessage.rich_message]) {
+        collectStrings(field, strings);
+    }
+    const slugs = new Set();
+    const urlPattern = /https?:\/\/[^\s<>'"`)\]]+/gi;
+    for (const text of strings) {
+        for (const match of text.matchAll(urlPattern)) {
+            const candidate = match[0].replace(/[.,;!?）)】]+$/u, '');
+            try { slugs.add(resolveSlug(candidate, env)); } catch { /* ignore non-Shlink URLs */ }
+        }
+    }
+    return [...slugs];
+}
+function resolveTargetSlug(arg, replyMessage, env, usageError) {
+    if (arg) return resolveSlug(arg, env);
+    const slugs = extractShortUrlsFromMessage(replyMessage, env);
+    if (slugs.length === 1) return slugs[0];
+    if (slugs.length > 1) throw new HttpError('所回复消息包含多条短链，请明确指定短码或短链。');
+    throw new HttpError(usageError);
+}
+export async function setProxyMode(input, mode, env) {
+    const proxyMode = String(mode || '').trim().toLowerCase();
+    if (!PROXY_MODES.has(proxyMode)) throw new HttpError('模式仅支持 auto、proxy 或 redirect。');
+    const slug = resolveSlug(input, env);
+    const { base, headers } = shlinkConfig(env);
+    const response = await upstream(`${base}/rest/v3/short-urls/${encodeURIComponent(slug)}`, {
+        method: 'PATCH', headers,
+        body: JSON.stringify({ proxyMode })
+    });
+    if (response.status === 404) {
+        await response.body?.cancel();
+        throw new HttpError(`短链「${slug}」不存在。`, 404);
+    }
+    if (!response.ok) {
+        await response.body?.cancel();
+        throw new HttpError('Shlink 跳转模式更新失败。', 502);
+    }
+    const data = await readJson(response, 'Shlink');
+    return `短链：${shortUrl(data)}\n模式：${formatProxyMode(data?.proxyMode ?? proxyMode, data?.proxyActive)}`;
+}
+export async function toggleProxyMode(input, env) {
+    const slug = resolveSlug(input, env);
+    const { base, headers } = shlinkConfig(env);
+    const response = await upstream(`${base}/rest/v3/short-urls/${encodeURIComponent(slug)}`, { headers });
+    if (response.status === 404) {
+        await response.body?.cancel();
+        throw new HttpError(`短链「${slug}」不存在。`, 404);
+    }
+    if (!response.ok) {
+        await response.body?.cancel();
+        throw new HttpError('Shlink 短链查询失败。', 502);
+    }
+    const data = await readJson(response, 'Shlink');
+    const nextMode = typeof data?.proxyActive === 'boolean'
+        ? (data.proxyActive ? 'redirect' : 'proxy')
+        : (data?.proxyMode === 'proxy' ? 'redirect' : 'proxy');
+    return setProxyMode(slug, nextMode, env);
+}
 export async function shortInfo(input, env) {
     const slug = resolveSlug(input, env);
     const { base, headers } = shlinkConfig(env);
@@ -405,6 +517,7 @@ export async function shortInfo(input, env) {
         `目标：${redactRawToken(data?.longUrl, env)}`,
         `访问：${visits} 次`
     ];
+    if (typeof data?.proxyMode === 'string' && data.proxyMode) lines.push(`模式：${formatProxyMode(data.proxyMode, data?.proxyActive)}`);
     if (typeof data?.dateCreated === 'string' && data.dateCreated) lines.push(`创建：${data.dateCreated}`);
     return lines.join('\n');
 }
@@ -534,7 +647,7 @@ export async function shorten(longUrl, env, requested, rawFile = true, isPrivate
     const data = await readJson(response, 'Shlink');
     return shortUrl(data);
 }
-async function handleText(trimmed, env) {
+async function handleText(trimmed, env, replyMessage = null) {
     if (!trimmed || /^\/(start|help)(?:@\w+)?(?:\s|$)/.test(trimmed)) return HELP;
     if (/^\/short(?:@\w+)?(?:\s|$)/u.test(trimmed)) {
         const command = trimmed.match(/^\/short(?:@\w+)?\s+(\S+)\s+(\S+)$/u);
@@ -542,10 +655,33 @@ async function handleText(trimmed, env) {
         const link = await convert(command[2], env);
         return shorten(link.longUrl, env, command[1], link.rawFile, link.private);
     }
+    const modeCmd = trimmed.match(/^\/(proxy|redirect|auto)(?:@\w+)?(?:\s+(\S+))?$/u);
+    if (modeCmd) {
+        const slug = resolveTargetSlug(modeCmd[2], replyMessage, env, `用法：/${modeCmd[1]} 短码或短链（或回复短链消息）`);
+        return setProxyMode(slug, modeCmd[1].toLowerCase(), env);
+    }
+    if (/^\/mode(?:@\w+)?(?:\s|$)/u.test(trimmed)) {
+        const parts = trimmed.replace(/^\/mode(?:@\w+)?/u, '').trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) {
+            const slug = resolveTargetSlug(null, replyMessage, env, '用法：/mode [短码或短链] [auto|proxy|redirect]（或回复短链消息）');
+            return toggleProxyMode(slug, env);
+        }
+        if (parts.length === 1) {
+            const lower = parts[0].toLowerCase();
+            if (PROXY_MODES.has(lower)) {
+                const slug = resolveTargetSlug(null, replyMessage, env, `用法：/mode 短码或短链 ${lower}（或回复短链消息）`);
+                return setProxyMode(slug, lower, env);
+            }
+            return toggleProxyMode(parts[0], env);
+        }
+        if (parts.length === 2) return setProxyMode(parts[0], parts[1], env);
+        throw new HttpError('用法：/mode [短码或短链] [auto|proxy|redirect]');
+    }
     if (/^\/info(?:@\w+)?(?:\s|$)/u.test(trimmed)) {
-        const command = trimmed.match(/^\/info(?:@\w+)?\s+(\S+)$/u);
+        const command = trimmed.match(/^\/info(?:@\w+)?(?:\s+(\S+))?$/u);
         if (!command) throw new HttpError('用法：/info 短码或短链');
-        return shortInfo(command[1], env);
+        const slug = resolveTargetSlug(command[1], replyMessage, env, '用法：/info 短码或短链（或回复短链消息）');
+        return shortInfo(slug, env);
     }
     if (/^\/update(?:@\w+)?(?:\s|$)/u.test(trimmed)) {
         const entries = trimmed.split(/\r?\n/)
@@ -572,9 +708,10 @@ async function handleText(trimmed, env) {
         return results.join('\n');
     }
     if (/^\/del(?:@\w+)?(?:\s|$)/u.test(trimmed)) {
-        const command = trimmed.match(/^\/del(?:@\w+)?\s+(\S+)$/u);
+        const command = trimmed.match(/^\/del(?:@\w+)?(?:\s+(\S+))?$/u);
         if (!command) throw new HttpError('用法：/del 短码或短链');
-        return deleteShort(command[1], env);
+        const slug = resolveTargetSlug(command[1], replyMessage, env, '用法：/del 短码或短链（或回复短链消息）');
+        return deleteShort(slug, env);
     }
     const lines = trimmed.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     if (lines.length === 1) {
@@ -597,7 +734,7 @@ async function processMessage(message, env) {
     const trimmed = typeof message.text === 'string' ? message.text.trim() : '';
     let text;
     try {
-        text = await handleText(trimmed, env);
+        text = await handleText(trimmed, env, message.reply_to_message);
     } catch (error) {
         if (!(error instanceof HttpError)) throw error;
         text = error.status === 500 ? '服务配置不完整，请联系管理员。' : error.message;
