@@ -10,7 +10,7 @@
 
 // --- 1. 静态配置与常量 ---
 // 缓存系统，用于减少数据库读写压力，降低 Worker KV/D1 计费
-const CACHE = { data: {}, ts: 0, ttl: 60000, configLoading: null, configVersion: 0, user_locks: {}, warn_cd: {}, admin: { ts: 0, ttl: 60000, primary: new Set(), auth: new Set() } };
+const CACHE = { data: {}, ts: 0, ttl: 60000, configLoading: null, configVersion: 0, user_locks: {}, warn_cd: {}, admin: { ts: 0, ttl: 60000, primary: new Set(), auth: new Set() }, json: { version: -1, map: new Map() }, regex: new Map(), idSets: new Map(), hashes: new Map() };
 
 const DEFAULTS = {
     // 基础设置
@@ -97,22 +97,28 @@ export default {
             if (req.method === "GET" && url.pathname === "/") {
                 return new Response("Bot v3.68 Active", { status: 200 });
             }
-            await dbInit(env);
 
             // GET 请求处理：验证页面加载
             if (req.method === "GET") {
-                if (url.pathname === "/verify") return handleVerifyPage(url, env);
+                if (url.pathname === "/verify") {
+                    await dbInit(env);
+                    return handleVerifyPage(url, env);
+                }
             }
             // POST 请求处理：Telegram Webhook 核心逻辑接收端
             if (req.method === "POST") {
                 if (url.pathname === "/submit_token") {
+                    await dbInit(env);
                     if (Math.random() < 0.01) ctx?.waitUntil?.(cleanupRateLimits(env));
                     return handleTokenSubmit(req, env);
                 }
                 try {
                     const update = await req.json();
-                    ctx.waitUntil(handleUpdate(update, env, ctx).catch(err => console.error("Update Failed:", err?.stack || err)));
-                    if (Math.random() < 0.01) ctx.waitUntil(cleanupDatabase(env));
+                    ctx.waitUntil((async () => {
+                        await dbInit(env);
+                        await handleUpdate(update, env, ctx);
+                    })().catch(err => console.error("Update Failed:", err?.stack || err)));
+                    if (Math.random() < 0.01) ctx.waitUntil(dbInit(env).then(() => cleanupDatabase(env)));
                     return new Response("OK");
                 } catch (jsonErr) {
                     console.error("Invalid JSON Update:", jsonErr);
@@ -479,7 +485,7 @@ async function registerCommands(env) {
         await api(env.BOT_TOKEN, "setMyCommands", { commands: [{ command: "start", description: "开始 / Start" }], scope: { type: "default" } });
         const sets = await getAdminSets(env);
         const admins = [...sets.auth];
-        for (const id of admins) await api(env.BOT_TOKEN, "setMyCommands", { commands: [
+        await Promise.all(admins.map(id => api(env.BOT_TOKEN, "setMyCommands", { commands: [
             { command: "start", description: "⚙️ 管理面板" },
             { command: "help", description: "📄 帮助说明" },
             ...(sets.primary.has(id) ? [
@@ -491,7 +497,7 @@ async function registerCommands(env) {
             { command: "unban", description: "解除当前话题用户封禁" },
             { command: "card", description: "刷新当前用户资料卡" },
             { command: "terminate", description: "删除当前用户话题" }
-        ], scope: { type: "chat", chat_id: id } });
+        ], scope: { type: "chat", chat_id: id } })));
     } catch (e) { console.error("Register Commands Failed:", e); }
 }
 
@@ -513,9 +519,13 @@ async function handleUpdate(update, env, ctx) {
     if (msg.chat.type === "private") {
         const id = msg.chat.id.toString();
         const trusted = await isAuthAdmin(id, env);
-        const policy = trusted ? { admission: false, rateLimits: false } : await getContactPolicy(env);
+        let policy = { admission: false, rateLimits: false };
+        let preloadedUser = null;
+        if (!trusted) {
+            [policy, preloadedUser] = await Promise.all([getContactPolicy(env), getUser(id, env)]);
+        }
         const access = { trusted, approvalRequired: policy.admission, rateLimits: policy.rateLimits };
-        return update.edited_message ? handleEdit(msg, env, access) : handlePrivate(msg, env, ctx, access);
+        return update.edited_message ? handleEdit(msg, env, access, preloadedUser) : handlePrivate(msg, env, ctx, access, preloadedUser);
     }
 
     if (!update.edited_message && msg.chat.id.toString() === env.ADMIN_GROUP_ID) {
@@ -1369,7 +1379,7 @@ async function processAdmissionJobs(env) {
 }
 
 // 私聊消息处理总线 (用户侧逻辑入口)
-async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLimits }) {
+async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLimits }, preloadedUser = null) {
     const id = msg.chat.id.toString();
     const text = msg.text || "";
     const isAdm = await isPrimaryAdmin(id, env);
@@ -1402,7 +1412,7 @@ async function handlePrivate(msg, env, ctx, { trusted, approvalRequired, rateLim
         return api(env.BOT_TOKEN, "sendMessage", { chat_id: id, text: "ℹ️ <b>帮助</b>\n• 回复消息即对话\n• <code>/start</code> 打开面板\n• <code>/review</code> 查看待审批用户\n• <code>/whitelist</code> 管理白名单\n• <code>/reset</code> 重置验证和审批\n• <code>/del</code>、<code>/del N</code>、<code>/del all</code> 删除消息\n• 管理群话题内支持 <code>/ban</code> <code>/unban</code> <code>/card</code> <code>/terminate</code>", parse_mode: "HTML" });
     }
 
-    const u = await getUser(id, env);
+    const u = preloadedUser || await getUser(id, env);
     if (u.is_blocked || u.is_muted) return;
     if (isAdm) {
         const savedState = await getCfg(`admin_state:${id}`, env);
@@ -1682,6 +1692,18 @@ async function acquireCardLock(env, uid, tid) {
     return Number(result.meta?.changes || 0) === 1 ? now : null;
 }
 
+async function acquireCardLockAndUser(env, uid, tid) {
+    const now = Date.now();
+    const row = await env.TG_BOT_DB.prepare(`
+        UPDATE users
+        SET card_creating = 1, card_lock_at = ?
+        WHERE user_id = ? AND topic_id = ?
+          AND (card_creating = 0 OR card_creating IS NULL OR card_lock_at IS NULL OR card_lock_at < ?)
+        RETURNING *
+    `).bind(now, uid, tid, now - CARD_LOCK_TIMEOUT_MS).first();
+    return row ? { lockAt: now, user: hydrateUser(row) } : null;
+}
+
 async function releaseCardLock(env, uid, lockAt) {
     // 只释放自己取得的锁，过期请求不能释放后续请求的锁。
     await env.TG_BOT_DB.prepare(`UPDATE users SET card_creating = 0, card_lock_at = NULL
@@ -1771,6 +1793,7 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
     try {
         // 资料卡片必须先落到话题里，后续用户消息才不会把卡片顶到下面。
         let pinTask = null;
+        let cardTask = null;
         if (createdTopicCard !== null) {
             const { cardId, joinDate } = createdTopicCard;
             const lockToClear = createdTopicCardLock;
@@ -1790,7 +1813,12 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
                 }
             );
         } else if (!(queued && skipCardRefresh && u.user_info?.card_msg_id)) {
-            await ensureInfoCardBeforeRelay(env, u, msg.from, tid, msg.date);
+            if (!queued && u.user_info?.card_msg_id) {
+                // 已有卡片时与消息转发并行刷新，消除串行等待。
+                cardTask = ensureInfoCardBeforeRelay(env, u, msg.from, tid, msg.date);
+            } else {
+                await ensureInfoCardBeforeRelay(env, u, msg.from, tid, msg.date);
+            }
         }
 
         let forwardedMsg;
@@ -1806,7 +1834,7 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
             }
         }
 
-        try {
+        const forwardMessage = async () => {
             // 特殊引用语法降级渲染支持
             if (rawText && (rawText.startsWith('>') || rawText.startsWith('》') || rawText.startsWith('&gt;'))) {
                 let cleanText = rawText.replace(/^[>》]\s?/, '').replace(/^&gt;\s?/, '');
@@ -1814,38 +1842,46 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
 
                 const customHtml = `<blockquote>${cleanText}</blockquote>`;
 
-                forwardedMsg = await api(env.BOT_TOKEN, "sendMessage", {
+                return api(env.BOT_TOKEN, "sendMessage", {
                     chat_id: env.ADMIN_GROUP_ID,
                     message_thread_id: tid,
                     text: customHtml,
                     parse_mode: "HTML",
                     reply_to_message_id: topicReplyToMsgId
                 }, 0, !queued);
-            } else if (queued) {
-                forwardedMsg = await deliverAdminMessageToUser(msg, env.ADMIN_GROUP_ID, topicReplyToMsgId, env, tid);
-            } else {
-                // 标准转发处理：统一使用 copyMessage 以支持引用关系
-                try {
-                    const copyParams = {
-                        chat_id: env.ADMIN_GROUP_ID,
-                        from_chat_id: uid,
-                        message_id: msg.message_id,
-                        message_thread_id: tid
-                    };
-                    if (topicReplyToMsgId) {
-                        copyParams.reply_to_message_id = topicReplyToMsgId;
-                    }
-                    forwardedMsg = await api(env.BOT_TOKEN, "copyMessage", copyParams);
-                } catch(fwdErr) {
-                    console.log("copyMessage failed, trying forwardMessage:", fwdErr.message);
-                    // forwardMessage 不支持 reply_to_message_id，只能作为备选
-                    forwardedMsg = await api(env.BOT_TOKEN, "forwardMessage", {
-                        chat_id: env.ADMIN_GROUP_ID,
-                        from_chat_id: uid,
-                        message_id: msg.message_id,
-                        message_thread_id: tid
-                    });
+            }
+            if (queued) {
+                return deliverAdminMessageToUser(msg, env.ADMIN_GROUP_ID, topicReplyToMsgId, env, tid);
+            }
+            // 标准转发处理：统一使用 copyMessage 以支持引用关系
+            try {
+                const copyParams = {
+                    chat_id: env.ADMIN_GROUP_ID,
+                    from_chat_id: uid,
+                    message_id: msg.message_id,
+                    message_thread_id: tid
+                };
+                if (topicReplyToMsgId) {
+                    copyParams.reply_to_message_id = topicReplyToMsgId;
                 }
+                return await api(env.BOT_TOKEN, "copyMessage", copyParams);
+            } catch(fwdErr) {
+                console.log("copyMessage failed, trying forwardMessage:", fwdErr.message);
+                // forwardMessage 不支持 reply_to_message_id，只能作为备选
+                return api(env.BOT_TOKEN, "forwardMessage", {
+                    chat_id: env.ADMIN_GROUP_ID,
+                    from_chat_id: uid,
+                    message_id: msg.message_id,
+                    message_thread_id: tid
+                });
+            }
+        };
+
+        try {
+            if (cardTask) {
+                [forwardedMsg] = await Promise.all([forwardMessage(), cardTask]);
+            } else {
+                forwardedMsg = await forwardMessage();
             }
         } finally {
             if (pinTask) await pinTask;
@@ -1894,16 +1930,20 @@ async function relayToTopic(msg, u, env, queued = false, skipCardRefresh = false
 
 async function ensureInfoCardBeforeRelay(env, u, tgUser, tid, date, { upgradeLegacyPhoto = false } = {}) {
     let lockAt = null;
+    let fresh = null;
     for (let i = 0; i < 13; i++) {
-        lockAt = await acquireCardLock(env, u.user_id, tid);
-        if (lockAt !== null) break;
+        const locked = await acquireCardLockAndUser(env, u.user_id, tid);
+        if (locked !== null) {
+            lockAt = locked.lockAt;
+            fresh = locked.user;
+            break;
+        }
         if (i < 12) await sleep(500);
     }
     if (lockAt === null) throw new Error("资料卡正在更新或话题已变更，请稍后再试");
 
     try {
-        // 锁覆盖读取、编辑/创建及保存；所有入口共享同一生命周期。
-        const fresh = await getUser(u.user_id, env);
+        // 锁通过 RETURNING 一次性取回最新用户行；所有入口共享同一生命周期。
         if (String(fresh.topic_id) !== String(tid)) throw new Error("资料卡话题已变更");
         Object.assign(u, fresh);
         const profile = tgUser || {
@@ -2417,8 +2457,8 @@ async function handleAdminReply(msg, env) {
     }
 }
 
-async function handleEdit(msg, env, { trusted, approvalRequired }) {
-    const u = await getUser(msg.from.id.toString(), env);
+async function handleEdit(msg, env, { trusted, approvalRequired }, preloadedUser = null) {
+    const u = preloadedUser || await getUser(msg.from.id.toString(), env);
     if (u.is_blocked || u.is_muted) return;
     if (approvalRequired && !trusted && (u.admission_state === 'pending' || hasAdmission(u))) {
         const updated = await env.TG_BOT_DB.prepare(`
@@ -3172,7 +3212,20 @@ async function handleAdminInput(id, msg, state, env) {
 
 // --- 10. 工具函数池 (Pure Functions) ---
 const getBool = async (k, e) => (await getCfg(k, e)) === 'true';
-const getJsonCfg = async (k, e) => safeParse(await getCfg(k, e), []);
+const getJsonCfg = async (k, e) => {
+    const raw = await getCfg(k, e);
+    if (CACHE.ts) {
+        if (CACHE.json.version !== CACHE.configVersion) {
+            CACHE.json.version = CACHE.configVersion;
+            CACHE.json.map.clear();
+        }
+        if (CACHE.json.map.has(k)) return CACHE.json.map.get(k);
+        const parsed = safeParse(raw, []);
+        CACHE.json.map.set(k, parsed);
+        return parsed;
+    }
+    return safeParse(raw, []);
+};
 const escape = t => (t||"").toString().replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 const escapeHtmlAttr = t => escape(t).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const safeJsonForScript = v => JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
@@ -3195,7 +3248,13 @@ async function batchDeleteMessages(token, chatId, ids) {
 }
 
 function parseIdsToSet(str) {
-    return new Set((str || "").toString().split(/[,，]/).map(s => s.trim()).filter(Boolean));
+    const key = (str || "").toString();
+    const cached = CACHE.idSets.get(key);
+    if (cached) return cached;
+    const set = new Set(key.split(/[,，]/).map(s => s.trim()).filter(Boolean));
+    if (CACHE.idSets.size >= 32) CACHE.idSets.clear();
+    CACHE.idSets.set(key, set);
+    return set;
 }
 
 async function getAdminSets(env) {
@@ -3243,10 +3302,17 @@ function validateRulePattern(pattern) {
 
 function safeRegexTest(pattern, text) {
     try {
-        if (!validateRulePattern(pattern)) return false;
+        if (!pattern || typeof pattern !== "string") return false;
         const p = pattern.trim();
+        let re = CACHE.regex.get(p);
+        if (re === undefined) {
+            if (CACHE.regex.size >= 256) CACHE.regex.clear();
+            re = validateRulePattern(p) ? new RegExp(p, 'i') : null;
+            CACHE.regex.set(p, re);
+        }
+        if (!re) return false;
         const t = (text || "").toString();
-        return new RegExp(p, 'gi').test(t.length > REGEX_MAX_TEXT_LEN ? t.slice(0, REGEX_MAX_TEXT_LEN) : t);
+        return re.test(t.length > REGEX_MAX_TEXT_LEN ? t.slice(0, REGEX_MAX_TEXT_LEN) : t);
     } catch {
         return false;
     }
@@ -3273,11 +3339,19 @@ async function isTelegramWebhook(req, env) {
 }
 
 const textEncoder = new TextEncoder();
+async function sha256Cached(str) {
+    const cached = CACHE.hashes.get(str);
+    if (cached) return cached;
+    const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(str));
+    if (CACHE.hashes.size >= 32) CACHE.hashes.clear();
+    CACHE.hashes.set(str, digest);
+    return digest;
+}
 async function timingSafeEqualStr(a, b) {
     if (typeof a !== "string" || typeof b !== "string") return false;
     const [aHash, bHash] = await Promise.all([
         crypto.subtle.digest("SHA-256", textEncoder.encode(a)),
-        crypto.subtle.digest("SHA-256", textEncoder.encode(b))
+        sha256Cached(b)
     ]);
     if (typeof crypto.subtle.timingSafeEqual === "function") {
         return crypto.subtle.timingSafeEqual(aHash, bHash);
@@ -3317,7 +3391,7 @@ async function verifyTelegramInitData(initData, botToken, maxAgeSec = 600) {
     const checkString = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join("\n");
     const secret = await hmacSha256("WebAppData", botToken);
     const calcHash = hex(await hmacSha256(secret, checkString));
-    if (!timingSafeEqualStr(calcHash, receivedHash)) return null;
+    if (!(await timingSafeEqualStr(calcHash, receivedHash))) return null;
 
     const user = safeParse(params.get("user"), null);
     return user?.id ? { userId: user.id.toString(), user } : null;

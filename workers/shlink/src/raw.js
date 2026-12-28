@@ -26,53 +26,70 @@ function getRepoInfoTtlMs(env) {
     return Math.min(parsed, MAX_REPO_INFO_TTL_SECONDS) * 1000;
 }
 
-// Repository metadata is cached per isolate with a short TTL (default 60s, configurable
-// via REPOSITORY_INFO_TTL; 0 disables caching) and concurrent misses are deduplicated.
-export async function repositoryInfo(cfg, repo, env) {
+// Repository metadata is cached per isolate with SWR (default 60s fresh, up to 5x stale-while-revalidate,
+// configurable via REPOSITORY_INFO_TTL; 0 disables caching) and concurrent misses are deduplicated.
+export async function repositoryInfo(cfg, repo, env, ctx = null) {
     allowed(cfg, repo);
     const knownPrivate = cfg.privateRepos?.has(repo) ?? false;
     if (knownPrivate && !env.GITEA_TOKEN) throw new HttpError('GITEA_TOKEN is required.', 502);
     const cacheKey = `${cfg.base}\u0000${cfg.owner}\u0000${repo}\u0000${knownPrivate ? 1 : 0}`;
+    const inflightKey = `${cacheKey}\u0000${env.GITEA_TOKEN ? 1 : 0}`;
     const ttlMs = getRepoInfoTtlMs(env);
+    const refresh = () => {
+        if (ttlMs > 0 && repositoryInfoInflight.has(inflightKey)) {
+            return repositoryInfoInflight.get(inflightKey);
+        }
+        const lookup = (async () => {
+            const url = apiRoot(cfg, repo);
+            let authenticated = knownPrivate;
+            let response = await upstream(url, { headers: giteaHeaders(env, authenticated) });
+            if (!authenticated && [401, 403, 404].includes(response.status) && env.GITEA_TOKEN) {
+                await response.body?.cancel();
+                authenticated = true;
+                response = await upstream(url, { headers: giteaHeaders(env, true) });
+            }
+            if (!response.ok) {
+                await response.body?.cancel();
+                throw new HttpError(response.status === 404 ? 'Repository not found or inaccessible.' : 'Gitea repository lookup failed. Check GITEA_TOKEN.', response.status === 404 ? 404 : 502);
+            }
+            const data = await readJson(response, 'Gitea');
+            if (typeof data?.default_branch !== 'string' || !data.default_branch) throw new HttpError('Gitea repository has no default branch.', 502);
+            const requiresAuth = authenticated || data.private === true;
+            if (requiresAuth && !env.GITEA_TOKEN) throw new HttpError('GITEA_TOKEN is required.', 502);
+            const info = { defaultBranch: data.default_branch, requiresAuth };
+            if (ttlMs > 0) {
+                if (repositoryInfoCache.size >= 256) {
+                    const oldest = repositoryInfoCache.keys().next().value;
+                    if (oldest !== undefined) repositoryInfoCache.delete(oldest);
+                }
+                const ts = Date.now();
+                repositoryInfoCache.set(cacheKey, {
+                    value: info,
+                    freshUntil: ts + ttlMs,
+                    staleUntil: ts + Math.min(ttlMs * 5, 900_000)
+                });
+            }
+            return info;
+        })().finally(() => {
+            repositoryInfoInflight.delete(inflightKey);
+        });
+        if (ttlMs > 0) repositoryInfoInflight.set(inflightKey, lookup);
+        return lookup;
+    };
     if (ttlMs > 0) {
         const cached = repositoryInfoCache.get(cacheKey);
-        if (cached && cached.expiresAt > Date.now()) {
+        if (cached) {
+            const now = Date.now();
             if (cached.value.requiresAuth && !env.GITEA_TOKEN) throw new HttpError('GITEA_TOKEN is required.', 502);
-            return cached.value;
+            if (now < cached.freshUntil) return cached.value;
+            if (now < cached.staleUntil && ctx?.waitUntil) {
+                ctx.waitUntil(refresh().catch(() => {}));
+                return cached.value;
+            }
+            repositoryInfoCache.delete(cacheKey);
         }
-        if (cached) repositoryInfoCache.delete(cacheKey);
     }
-    const inflightKey = `${cacheKey}\u0000${env.GITEA_TOKEN ? 1 : 0}`;
-    if (ttlMs > 0 && repositoryInfoInflight.has(inflightKey)) {
-        return await repositoryInfoInflight.get(inflightKey);
-    }
-    const lookup = (async () => {
-        const url = apiRoot(cfg, repo);
-        let authenticated = knownPrivate;
-        let response = await upstream(url, { headers: giteaHeaders(env, authenticated) });
-        if (!authenticated && [401, 403, 404].includes(response.status) && env.GITEA_TOKEN) {
-            await response.body?.cancel();
-            authenticated = true;
-            response = await upstream(url, { headers: giteaHeaders(env, true) });
-        }
-        if (!response.ok) {
-            await response.body?.cancel();
-            throw new HttpError(response.status === 404 ? 'Repository not found or inaccessible.' : 'Gitea repository lookup failed. Check GITEA_TOKEN.', response.status === 404 ? 404 : 502);
-        }
-        const data = await readJson(response, 'Gitea');
-        if (typeof data?.default_branch !== 'string' || !data.default_branch) throw new HttpError('Gitea repository has no default branch.', 502);
-        const requiresAuth = authenticated || data.private === true;
-        if (requiresAuth && !env.GITEA_TOKEN) throw new HttpError('GITEA_TOKEN is required.', 502);
-        const info = { defaultBranch: data.default_branch, requiresAuth };
-        if (ttlMs > 0) {
-            repositoryInfoCache.set(cacheKey, { value: info, expiresAt: Date.now() + ttlMs });
-        }
-        return info;
-    })().finally(() => {
-        repositoryInfoInflight.delete(inflightKey);
-    });
-    if (ttlMs > 0) repositoryInfoInflight.set(inflightKey, lookup);
-    return await lookup;
+    return await refresh();
 }
 function etagMatches(ifNoneMatch, etag) {
     if (!ifNoneMatch || !etag) return false;
@@ -98,26 +115,42 @@ export async function raw(request, env, ctx, url = new URL(request.url)) {
     const [repo, ...files] = segments(url.pathname);
     if (!files.length) throw new HttpError('Expected /{repository}/{path}');
     const cfg = config(env);
-    const info = await repositoryInfo(cfg, repo, env);
+    const hasRange = request.headers.has('Range');
+    const filePath = files.join('/');
+    const explicitRef = url.searchParams.get('ref');
+    const canSpeculateCache = !hasRange && !cfg.privateRepos.has(repo) && explicitRef !== null && explicitRef.length > 0 && explicitRef.length <= 1024 && !/[\x00-\x1f\x7f]/.test(explicitRef);
+    const buildCacheKey = r => {
+        // Include upstream identity and effective ref; never put access tokens in keys.
+        const keyUrl = new URL(`${url.origin}/${encodeURIComponent(repo)}/${encodePath(filePath)}`);
+        keyUrl.searchParams.set('ref', r);
+        keyUrl.searchParams.set('_upstream', `${cfg.base}/${cfg.owner}`);
+        return new Request(keyUrl, { method: 'GET' });
+    };
+    let info;
+    let speculatedCachePromise = null;
+    if (canSpeculateCache) {
+        speculatedCachePromise = caches.default.match(buildCacheKey(explicitRef));
+        [info] = await Promise.all([repositoryInfo(cfg, repo, env, ctx), speculatedCachePromise]);
+    } else {
+        info = await repositoryInfo(cfg, repo, env, ctx);
+    }
     if (info.requiresAuth) {
+        if (speculatedCachePromise) {
+            const unused = await speculatedCachePromise;
+            await unused?.body?.cancel();
+        }
         if (!env.TOKEN) throw new HttpError('Raw authentication is not configured.', 500);
         const supplied = url.searchParams.get('token') || request.headers.get('Authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
         const valid = await safeEqual(supplied, env.TOKEN) || (env.TOKEN_PREVIOUS ? await safeEqual(supplied, env.TOKEN_PREVIOUS) : false);
         if (!valid) return reply('Unauthorized.', 401);
     }
-    const ref = url.searchParams.get('ref') ?? info.defaultBranch;
+    const ref = explicitRef ?? info.defaultBranch;
     if (!ref || ref.length > 1024 || /[\x00-\x1f\x7f]/.test(ref)) throw new HttpError('Invalid ref.');
-    const filePath = files.join('/');
-    // Include upstream identity and effective ref; never put access tokens in keys.
-    const keyUrl = new URL(`${url.origin}/${encodeURIComponent(repo)}/${encodePath(filePath)}`);
-    keyUrl.searchParams.set('ref', ref);
-    keyUrl.searchParams.set('_upstream', `${cfg.base}/${cfg.owner}`);
-    const cacheKey = new Request(keyUrl, { method: 'GET' });
-    const hasRange = request.headers.has('Range');
+    const cacheKey = buildCacheKey(ref);
     const canReadCache = !info.requiresAuth && !hasRange;
     const cacheable = canReadCache && request.method === 'GET';
     if (canReadCache) {
-        const cached = await caches.default.match(cacheKey);
+        const cached = speculatedCachePromise ? await speculatedCachePromise : await caches.default.match(cacheKey);
         if (cached) {
             if (etagMatches(request.headers.get('If-None-Match'), cached.headers.get('ETag'))) {
                 await cached.body?.cancel();

@@ -58,10 +58,15 @@ export default {
             return textResponse("Invalid JSON", 400);
         }
 
-        ctx.waitUntil(handleUpdate(update, env));
+        ctx.waitUntil(handleUpdate(update, env, ctx));
         return textResponse("OK");
     },
 };
+
+let dbSchemaReady = false;
+const allowedUsersCache = new Map();
+const allowedHostsCache = new Map();
+const secretHashCache = new Map();
 
 async function initDb(env) {
     await env.DB.batch([
@@ -90,11 +95,24 @@ async function initDb(env) {
     `),
         env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_processed_messages_created ON processed_messages(created_at)`),
     ]);
+    dbSchemaReady = true;
 }
 
 async function withDbSchema(env, operation) {
+    if (dbSchemaReady) {
+        try {
+            return await operation();
+        } catch (error) {
+            if (!/no such table: (processed_messages|album_groups|album_messages)\b/.test(safeError(error))) throw error;
+            dbSchemaReady = false;
+            await initDb(env);
+            return operation();
+        }
+    }
     try {
-        return await operation();
+        const result = await operation();
+        dbSchemaReady = true;
+        return result;
     } catch (error) {
         if (!/no such table: (processed_messages|album_groups|album_messages)\b/.test(safeError(error))) throw error;
         await initDb(env);
@@ -102,7 +120,7 @@ async function withDbSchema(env, operation) {
     }
 }
 
-async function handleUpdate(update, env) {
+async function handleUpdate(update, env, ctx) {
     const message = update?.message;
     if (!message?.chat?.id || !message?.from?.id || !message?.message_id) return;
 
@@ -120,7 +138,8 @@ async function handleUpdate(update, env) {
     }
 
     if (Math.random() < 0.05) {
-        await cleanupStaleRecords(env).catch((err) => console.warn("cleanup failed", safeError(err)));
+        const cleanupTask = cleanupStaleRecords(env).catch((err) => console.warn("cleanup failed", safeError(err)));
+        if (ctx?.waitUntil) ctx.waitUntil(cleanupTask);
     }
 
     if (message.text?.startsWith("/start")) {
@@ -441,9 +460,9 @@ function extractImage(message, env) {
     throw new Error("请发送图片，或以文件形式发送图片");
 }
 
-async function uploadToLsky(env, stream, filename, mimeType) {
+async function uploadToLsky(env, blob, filename, _mimeType) {
     const form = new FormData();
-    form.append("file", new File([stream], filename, { type: mimeType }));
+    form.append("file", blob, filename);
     form.append("permission", env.LSKY_PERMISSION || "1");
     if (env.LSKY_STRATEGY_ID) form.append("strategy_id", env.LSKY_STRATEGY_ID);
 
@@ -509,10 +528,15 @@ async function createShortUrl(env, longUrl) {
 }
 
 function ensureAllowedShortenTarget(url, env) {
-    const allowedHosts = String(env.SHORTEN_ALLOWED_HOSTS || "img.orionc.me")
-        .split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+    const raw = String(env.SHORTEN_ALLOWED_HOSTS || "img.orionc.me");
+    let allowedSet = allowedHostsCache.get(raw);
+    if (!allowedSet) {
+        allowedSet = new Set(raw.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean));
+        if (allowedHostsCache.size >= 16) allowedHostsCache.clear();
+        allowedHostsCache.set(raw, allowedSet);
+    }
     const parsed = new URL(url);
-    if (parsed.protocol !== "https:" || !allowedHosts.includes(parsed.hostname.toLowerCase())) {
+    if (parsed.protocol !== "https:" || !allowedSet.has(parsed.hostname.toLowerCase())) {
         throw new Error("图床链接域名不在短链白名单中");
     }
 }
@@ -653,7 +677,14 @@ function hasSupportedImage(message) {
 }
 
 function isAllowedUser(userId, allowList) {
-    return String(allowList || "").split(",").map((item) => item.trim()).filter(Boolean).includes(String(userId));
+    const raw = String(allowList || "");
+    let allowedSet = allowedUsersCache.get(raw);
+    if (!allowedSet) {
+        allowedSet = new Set(raw.split(",").map((item) => item.trim()).filter(Boolean));
+        if (allowedUsersCache.size >= 16) allowedUsersCache.clear();
+        allowedUsersCache.set(raw, allowedSet);
+    }
+    return allowedSet.has(String(userId));
 }
 
 function getMaxFileMb(env) {
@@ -744,10 +775,24 @@ async function fetchWithTimeout(url, options, timeoutMs) {
 const textEncoder = new TextEncoder();
 async function timingSafeEqual(left, right) {
     if (typeof left !== "string" || typeof right !== "string" || !left || !right) return false;
-    const [aHash, bHash] = await Promise.all([
-        crypto.subtle.digest("SHA-256", textEncoder.encode(left)),
-        crypto.subtle.digest("SHA-256", textEncoder.encode(right)),
-    ]);
+    let bHash = secretHashCache.get(right);
+    const aHashPromise = crypto.subtle.digest("SHA-256", textEncoder.encode(left));
+    if (!bHash) {
+        const [aHash, computedB] = await Promise.all([
+            aHashPromise,
+            crypto.subtle.digest("SHA-256", textEncoder.encode(right)),
+        ]);
+        if (secretHashCache.size >= 16) secretHashCache.clear();
+        secretHashCache.set(right, computedB);
+        if (typeof crypto.subtle.timingSafeEqual === "function") {
+            return crypto.subtle.timingSafeEqual(aHash, computedB);
+        }
+        const a = new Uint8Array(aHash), b = new Uint8Array(computedB);
+        let result = 0;
+        for (let index = 0; index < a.length; index++) result |= a[index] ^ b[index];
+        return result === 0;
+    }
+    const aHash = await aHashPromise;
     if (typeof crypto.subtle.timingSafeEqual === "function") {
         return crypto.subtle.timingSafeEqual(aHash, bHash);
     }

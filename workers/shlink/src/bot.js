@@ -9,6 +9,7 @@ const PROXY_MODES = new Set(['auto', 'proxy', 'redirect']);
 const PROXY_MODE_LABELS = { auto: '自动 (auto)', proxy: '反代不跳转 (proxy)', redirect: '直接跳转 (redirect)' };
 const TELEGRAM_MESSAGE_LIMIT = 4096;
 const PROBE_CONCURRENCY = 5;
+const REFRESH_CONCURRENCY = 10;
 const MAX_LOOKUP_PAGES_FIRST = 3;
 const MAX_LOOKUP_PAGES_ALL = 5;
 const MAX_REFRESH_PAGES = 100;
@@ -581,8 +582,8 @@ export async function refreshPrivateTokens(env) {
     if (!pending.length) return `所有私库短链均已是最新 Token（共检查 ${checked} 条）。`;
     let updated = 0;
     let failed = 0;
-    for (let i = 0; i < pending.length; i += PROBE_CONCURRENCY) {
-        const batch = pending.slice(i, i + PROBE_CONCURRENCY);
+    for (let i = 0; i < pending.length; i += REFRESH_CONCURRENCY) {
+        const batch = pending.slice(i, i + REFRESH_CONCURRENCY);
         const results = await Promise.all(batch.map(async item => {
             try {
                 const response = await upstream(`${base}/rest/v3/short-urls/${encodeURIComponent(item.shortCode)}`, {
@@ -614,11 +615,16 @@ export async function shorten(longUrl, env, requested, rawFile = true, isPrivate
     const { base, headers } = shlinkConfig(env);
     const namedTag = rawFile ? RAW_NAMED_TAG : URL_NAMED_TAG;
     if (requested === undefined) {
-        const existingNamedMatch = await existingNamed(longUrl, base, headers, namedTag, rawFile);
-        if (existingNamedMatch) return existingNamedMatch;
         if (rawFile && isPrivate) {
-            const existingPrivateAuto = await existingNamed(longUrl, base, headers, RAW_PRIVATE_AUTO_TAG, true);
+            const [existingNamedMatch, existingPrivateAuto] = await Promise.all([
+                existingNamed(longUrl, base, headers, namedTag, true),
+                existingNamed(longUrl, base, headers, RAW_PRIVATE_AUTO_TAG, true)
+            ]);
+            if (existingNamedMatch) return existingNamedMatch;
             if (existingPrivateAuto) return existingPrivateAuto;
+        } else {
+            const existingNamedMatch = await existingNamed(longUrl, base, headers, namedTag, rawFile);
+            if (existingNamedMatch) return existingNamedMatch;
         }
     }
     const useFilenameSlug = rawFile && !isPrivate;
