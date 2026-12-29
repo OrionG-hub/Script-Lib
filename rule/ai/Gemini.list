@@ -1,9 +1,9 @@
 # NAME: Gemini
 # DESC: Google Gemini / AI Studio / DeepMind / NotebookLM / Antigravity 域名规则集（自动汇总多上游并置于 Google 规则前）
 # REPO: https://github.com/OrionG-hub/Script-Lib
-# DOMAIN: 27
-# DOMAIN-SUFFIX: 61
-# TOTAL: 88
+# DOMAIN: 28
+# DOMAIN-SUFFIX: 62
+# TOTAL: 90
 
 DOMAIN,aicode.clients.google.com
 DOMAIN,aicode.clients6.google.com
@@ -29,6 +29,7 @@ DOMAIN,generativelanguage.mtls.googleapis.com
 DOMAIN,jules.googleapis.com
 DOMAIN,notebooklm-pa.googleapis.com
 DOMAIN,notebooklm.googleapis.com
+DOMAIN,stitch.googleapis.com
 DOMAIN,waa-pa.clients6.google.com
 DOMAIN,webchannel-alkalimakersuite-pa.clients.google.com
 DOMAIN,webchannel-alkalimakersuite-pa.clients6.google.com
@@ -90,6 +91,7 @@ DOMAIN-SUFFIX,opal.google.com
 DOMAIN-SUFFIX,opal.withgoogle.com
 DOMAIN-SUFFIX,proactivebackend-pa.googleapis.com
 DOMAIN-SUFFIX,robinfrontend-pa.googleapis.com
+DOMAIN-SUFFIX,stitch.google.com
 DOMAIN-SUFFIX,stitch.withgoogle.com
 DOMAIN-SUFFIX,us-discoveryengine.googleapis.com
 DOMAIN-SUFFIX,us-discoveryengine.mtls.googleapis.com
