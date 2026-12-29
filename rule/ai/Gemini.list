@@ -1,9 +1,9 @@
 # NAME: Gemini
 # DESC: Google Gemini / AI Studio / DeepMind / NotebookLM / Antigravity 域名规则集（自动汇总多上游并置于 Google 规则前）
 # REPO: https://github.com/OrionG-hub/Script-Lib
-# DOMAIN: 28
-# DOMAIN-SUFFIX: 62
-# TOTAL: 90
+# DOMAIN: 30
+# DOMAIN-SUFFIX: 63
+# TOTAL: 93
 
 DOMAIN,aicode.clients.google.com
 DOMAIN,aicode.clients6.google.com
@@ -14,6 +14,7 @@ DOMAIN,alkalimakersuite-pa.clients.google.com
 DOMAIN,alkalimakersuite-pa.clients6.google.com
 DOMAIN,alkalimakersuiteapplets.pa.clients.google.com
 DOMAIN,alkalimakersuiteapplets.pa.clients6.google.com
+DOMAIN,antigravity-cli-auto-updater-974169037036.us-central1.run.app
 DOMAIN,antigravity-pa.googleapis.com
 DOMAIN,antigravity.googleapis.com
 DOMAIN,antigravity.static.usercontent.goog
@@ -26,6 +27,7 @@ DOMAIN,cloudaicompanion.googleapis.com
 DOMAIN,geminiweb-pa.clients.google.com
 DOMAIN,geminiweb-pa.clients6.google.com
 DOMAIN,generativelanguage.mtls.googleapis.com
+DOMAIN,jetski-webchannel.googleapis.com
 DOMAIN,jules.googleapis.com
 DOMAIN,notebooklm-pa.googleapis.com
 DOMAIN,notebooklm.googleapis.com
@@ -74,6 +76,7 @@ DOMAIN-SUFFIX,gemini.gstatic.com
 DOMAIN-SUFFIX,gemma.ai
 DOMAIN-SUFFIX,generativeai.google
 DOMAIN-SUFFIX,generativelanguage.googleapis.com
+DOMAIN-SUFFIX,google.ai
 DOMAIN-SUFFIX,jules.google
 DOMAIN-SUFFIX,jules.google.com
 DOMAIN-SUFFIX,labs.google
