@@ -15,7 +15,7 @@ const MAX_LOOKUP_PAGES_ALL = 5;
 const MAX_REFRESH_PAGES = 100;
 const MAX_REFRESH_UPDATES = 40;
 const MAX_BATCH_URLS = 5;
-const PROBE_TIMEOUT_MS = 8000;
+const PROBE_TIMEOUT_MS = 15000;
 const MAX_PROBE_REDIRECTS = 5;
 const PROBE_USER_AGENT = 'Mozilla/5.0 (compatible; ShlinkReachabilityCheck/1.0)';
 function rtCode(text) {
@@ -254,7 +254,7 @@ async function probeExternalUrl(urlString, env) {
             current = nextRedirectUrl(response, current, hop);
             continue;
         }
-        if ([400, 403, 405, 501].includes(response.status)) {
+        if ([400, 403, 405, 500, 501].includes(response.status)) {
             await response.body?.cancel();
             response = await fetchProbe(current.href, 'GET');
             if ([301, 302, 303, 307, 308].includes(response.status)) {
